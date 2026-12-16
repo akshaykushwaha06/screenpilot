@@ -1,0 +1,6 @@
+.env
+.screenpilot/
+.screenpilot_stop
+__pycache__/
+*.pyc
+examples/demo_output.txt

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScreenPilot - a Windows-first AI agent that uses your screen</title>
+<meta name="description" content="An open-source AI agent for Windows. It looks at your screen, clicks and types, logs every step, and always has a stop button. One Python file, MIT.">
+<style>
+  :root { --ink:#0b1220; --panel:#101a33; --line:#22304f; --text:#e8eefc; --muted:#9fb0cf; --accent:#3b82f6; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--ink); color:var(--text);
+         font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 56px 20px 80px; }
+  header { display:flex; align-items:center; gap:14px; margin-bottom:36px; }
+  .mark { width:44px; height:44px; border-radius:10px; background:var(--panel); color:#fff;
+          display:grid; place-items:center; font-weight:800; letter-spacing:.5px; border:1px solid var(--line); }
+  h1 { font-size: clamp(28px, 5vw, 42px); line-height:1.15; margin:0 0 14px; letter-spacing:-.5px; }
+  h2 { font-size:20px; margin:44px 0 12px; }
+  p.lede { font-size:19px; color:var(--muted); margin:0 0 26px; max-width:64ch; }
+  .gif { width:100%; border-radius:14px; border:1px solid var(--line); display:block; background:#0d1526; }
+  .cap { color:var(--muted); font-size:14px; margin:10px 2px 0; }
+  pre { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px 18px;
+        overflow:auto; font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  code { font-family: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; margin:22px 0 0; }
+  a.btn { display:inline-block; padding:11px 18px; border-radius:10px; text-decoration:none; font-weight:600; }
+  a.primary { background:var(--accent); color:#fff; }
+  a.ghost { border:1px solid var(--line); color:var(--text); }
+  ul { padding-left:20px; }
+  li { margin:6px 0; }
+  .grid { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
+  .card h3 { margin:0 0 6px; font-size:16px; }
+  .card p { margin:0; color:var(--muted); font-size:14.5px; }
+  footer { margin-top:56px; padding-top:20px; border-top:1px solid var(--line); color:var(--muted); font-size:14px; }
+  .hinglish { border-left:3px solid var(--accent); padding-left:16px; color:var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="mark">AK</div>
+    <div><strong>ScreenPilot</strong><br><span style="color:var(--muted);font-size:14px">open source, MIT</span></div>
+  </header>
+
+  <h1>A Windows-first AI agent that looks at your screen and does the clicking.</h1>
+  <p class="lede">One Python file. No framework. Any vision model. Every step logged, a stop button always in reach, and a dry run that shows the plan before anything moves.</p>
+
+  <div class="row">
+    <a class="btn primary" href="https://github.com/akshaykushwaha06/screenpilot">Get it on GitHub</a>
+    <a class="btn ghost" href="https://github.com/akshaykushwaha06/screenpilot#quick-start">Install in one command</a>
+  </div>
+
+  <h2>The real thing, not a mockup</h2>
+  <img class="gif" src="demo.gif" alt="ScreenPilot clicking a note box, typing a sentence and clicking Save in a real window">
+  <p class="cap">A real run: screenshot, click, type, click Save. The app wrote the text to a file. Nothing edited, nothing staged.</p>
+
+  <h2>Install</h2>
+  <pre><code>pip install "git+https://github.com/akshaykushwaha06/screenpilot.git"
+screenpilot doctor
+screenpilot run "open notepad and type hello world"</code></pre>
+  <p>Needs Python 3.9+ and a vision model key. The Gemini free tier is enough, any OpenAI-compatible endpoint works, and Ollama keeps it local.</p>
+
+  <h2>Try it with no key</h2>
+  <pre><code>python examples/demo_app.py
+screenpilot run "type a note and click Save" --provider demo --plan examples/demo_plan.json</code></pre>
+
+  <h2>Why people trust it enough to run it</h2>
+  <div class="grid">
+    <div class="card"><h3>Dry run</h3><p>Shows every click and keystroke it would make, and touches nothing. No input library is even loaded.</p></div>
+    <div class="card"><h3>Step cap</h3><p>A hard limit (25 by default) ends the run. The same action three times in a row also ends it.</p></div>
+    <div class="card"><h3>Readable log</h3><p>One JSON line per action, written as it happens, so a run can be reviewed afterwards.</p></div>
+    <div class="card"><h3>Always stoppable</h3><p>Top-left corner, ctrl+alt+q, double Esc, Ctrl+C, or drop a <code>.screenpilot_stop</code> file.</p></div>
+  </div>
+
+  <h2>Why another agent</h2>
+  <p>Freefall is a lovely macOS voice-and-screen agent, and its open issue #63 asks for Windows and Linux clients. ScreenPilot fills that gap in the smallest honest way: one file, no native build step, Windows first, and a dry run you can trust before you let it near your mouse. It is not a Freefall client and is not affiliated with it.</p>
+
+  <h2>Hinglish</h2>
+  <p class="hinglish">Bhai, ye chhota Python agent aapki screen dekhta hai aur mouse-keyboard se kaam karta hai. Pehle <code>--dry-run</code> lagao, sirf dikhega kya click karega, kuch nahi chhuega. Gemini ka free key se chalta hai. Rukna ho to mouse top-left corner me le jao.</p>
+
+  <footer>
+    MIT licence. Built by <a href="https://github.com/akshaykushwaha06" style="color:var(--accent)">Akshay Kushwaha</a>.
+  </footer>
+</div>
+</body>
+</html>

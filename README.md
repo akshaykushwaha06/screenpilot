@@ -1,0 +1,187 @@
+# ScreenPilot
+
+**A Windows-first AI agent that looks at your screen and does the clicking. One Python file, no framework, MIT.**
+
+![ScreenPilot typing a note and clicking Save in a real window](demo.gif)
+
+The clip above is a real run: ScreenPilot took a screenshot, decided where to click, clicked the note box, typed the sentence, clicked **Save**, and the app wrote the text to a file. No editing, no cuts.
+
+Other computer-use agents are macOS-first or locked to one vendor. ScreenPilot is a small, readable Windows agent you can run today, point at any vision model, and read end to end in one sitting.
+
+## What it does
+
+Give it a task in English or Hinglish. It repeats a simple loop: screenshot, one action, log it, look again.
+
+```bash
+python screenpilot.py run "open notepad and type today's date"
+python screenpilot.py run "settings me jaake wifi off kar do"
+python screenpilot.py run "close the popup and save the file"
+```
+
+Actions it can take: `click`, `double_click`, `right_click`, `type`, `press`, `hotkey`, `scroll`, `open`, `wait`, `done`. Nothing else. It cannot run shell commands, delete files, or install anything.
+
+## Install
+
+Windows 10/11 with Python 3.9 or newer.
+
+```bash
+git clone https://github.com/akshaykushwaha06/screenpilot.git
+cd screenpilot
+pip install -e .
+```
+
+Or straight from GitHub:
+
+```bash
+pip install "git+https://github.com/akshaykushwaha06/screenpilot.git"
+```
+
+Add a key (free tier is enough):
+
+```bash
+copy .env.example .env
+```
+
+Open `.env` and paste a Gemini key from https://aistudio.google.com/apikey. Then check everything is wired up:
+
+```bash
+screenpilot doctor
+```
+
+```
+ScreenPilot 0.1.0
+  platform      : win32 (win)
+  python        : 3.12.4
+  modules       : PIL=ok, mss=ok, pyautogui=ok, keyboard=missing
+  provider      : gemini
+  GEMINI_API_KEY: set
+  input backend : pyautogui
+  screen        : 1920x1080, model sees 1280x720 (scale 1.50)
+  stop hotkey   : keyboard module missing, use the top-left corner or Ctrl+C
+```
+
+Run a task:
+
+```bash
+screenpilot run "open notepad and type hello world"
+```
+
+## Try it with no API key
+
+The demo provider replays a fixed plan, so you can watch the whole loop work before you sign up for anything.
+
+```bash
+python examples/demo_app.py                 # a small form window opens
+screenpilot run "type a note and click Save" --provider demo --plan examples/demo_plan.json
+```
+
+Every action is real. Only the decisions are scripted. This is also how the GIF above was recorded.
+
+## Dry run first
+
+`--dry-run` shows exactly what it would do and touches nothing: no clicks, no typing, no input library even loaded.
+
+```bash
+screenpilot run "open settings and turn off wifi" --dry-run
+```
+
+```
+ScreenPilot 0.1.0 | provider=gemini | dry_run=True | max_steps=25
+[1] would click(187, 150)
+[2] would type('ScreenPilot typed this with real clicks')
+[3] would click(158, 195)
+[4] done: Typed a note and clicked Save
+```
+
+## Safety, plainly
+
+An agent that moves your mouse deserves suspicion. These are the guardrails, and they are all in the file:
+
+- **Dry run** shows the plan and does nothing.
+- **Step cap.** `--max-steps` (default 25) ends the run. It cannot loop forever.
+- **Readable log.** Every run writes JSONL to `.screenpilot/logs/run-<timestamp>.jsonl`: the task, every action, every rejection, and why it stopped.
+- **Stop, always.** Move the mouse to the top-left corner (pyautogui failsafe), press `ctrl+alt+q` or double-tap `Esc` (`pip install keyboard` enables both), press `Ctrl+C`, or create a file named `.screenpilot_stop` in the working directory.
+- **Loop guard.** The same action three times in a row ends the run instead of hammering your screen.
+- **Coordinates are checked** against the screenshot before anything moves, and clamped to the real screen.
+- **No secrets in the prompt.** The system prompt tells the model never to type passwords or card numbers. It is a rule, not a guarantee, so still keep it away from your banking apps.
+- **No shell action.** There is no `exec` action to reach for.
+
+What it does not have yet: per-app window capture, voice input, and any kind of sandbox. Run it on a desktop you are happy to watch.
+
+## Providers
+
+| Provider | Set | Notes |
+| --- | --- | --- |
+| `gemini` | `GEMINI_API_KEY` | Default. Free tier, vision capable. |
+| `openai` | `OPENAI_API_KEY`, optional `SCREENPILOT_OPENAI_BASE` | Any OpenAI-compatible endpoint: OpenAI, Groq, OpenRouter, vLLM, LM Studio. |
+| `ollama` | `SCREENPILOT_OPENAI_BASE=http://localhost:11434/v1` | Local models, e.g. `ollama pull llava`. Nothing leaves your machine except the screenshots you send locally. |
+| `demo` | nothing | Replays a plan file. For testing and recording. |
+
+```bash
+screenpilot run "open notepad and type hello" --provider ollama --model llava
+```
+
+Model ids change fast. `--model` or `SCREENPILOT_MODEL` sets whichever id your provider currently serves.
+
+## How it works
+
+```
+capture screen (mss / PIL / scrot)
+      |
+resize to 1280px wide  ->  model sees this, and gives coordinates in this space
+      |
+one JSON action per turn  ->  validated, coordinates scaled back to real pixels
+      |
+perform it (pyautogui, or xdotool on Linux)  ->  append to the log
+      |
+repeat until done, step cap, or stop
+```
+
+Everything is in `screenpilot.py`: capture, actions, providers, safety, loop, CLI, and its own test suite.
+
+## Platforms
+
+- **Windows 10/11**: the target. DPI awareness is set at startup so screenshots and click coordinates agree on scaled displays.
+- **macOS**: works for development. Grant Accessibility and Screen Recording permission to your terminal.
+- **Linux**: works on X11 for development. Uses pyautogui when it is usable, otherwise falls back to `xdotool`. Tested headless under Xvfb.
+
+## Tests
+
+```bash
+screenpilot selftest
+```
+
+22 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap, stop file, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
+
+## Why another agent
+
+Freefall (https://github.com/walidboulanouar/freefall) is a lovely macOS voice-and-screen agent, and its open issue #63 asks for Windows and Linux clients. That is the gap this fills, in the smallest honest way: one file, no framework, no native build step, Windows first, and a dry-run mode you can trust before you let it touch your mouse.
+
+ScreenPilot is not a Freefall client, not affiliated with it, and does not speak its protocol. It is a separate, small agent with the same idea: the model looks, the program acts, and the human can stop it.
+
+## Hinglish, for students
+
+Bhai, ye kya hai: ek chhota Python agent jo aapki screen dekhta hai aur mouse-keyboard chala kar kaam karta hai. "Notepad kholo aur likho hello" jaisa task do, wo khud click karta hai.
+
+Pehle bina paisa kharch kiye try karo:
+
+```bash
+python examples/demo_app.py
+screenpilot run "note likho aur Save dabao" --provider demo --plan examples/demo_plan.json
+```
+
+Gemini ka free key https://aistudio.google.com/apikey se milta hai, `.env` me `GEMINI_API_KEY=` ke aage paste kar do. Pehli baar `--dry-run` lagao, wo sirf dikhata hai kya click karta, kuch chhoota nahi. Rukna ho to mouse top-left corner me le jao, ya `Ctrl+C`.
+
+## Roadmap
+
+- Per-window capture so the model sees only the app you choose.
+- Element boxes instead of raw coordinates.
+- Voice input.
+- A tiny tray app with a stop button.
+- Replayable traces so a run can be reviewed like a video.
+
+Pull requests are welcome, especially Windows edge cases: multi-monitor, high DPI, UAC prompts.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

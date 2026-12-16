@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "screenpilot"
+version = "0.1.0"
+description = "A Windows-first open-source AI agent that looks at your screen and acts on it"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Akshay Kushwaha" }]
+keywords = ["ai-agent", "computer-use", "windows", "automation", "pyautogui", "vision"]
+dependencies = ["pillow>=10.0", "mss>=9.0", "pyautogui>=0.9.54"]
+
+[project.optional-dependencies]
+hotkey = ["keyboard>=0.13.5"]
+
+[project.scripts]
+screenpilot = "screenpilot:main"
+
+[tool.setuptools]
+py-modules = ["screenpilot"]
