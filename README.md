@@ -6,6 +6,8 @@
 
 One real session, no edits: the bar takes the task, the engine clicks and types in a real window, the same task in dry run changes nothing, and Stop ends a run mid-step.
 
+**Windows, no Python:** [download ScreenPilot.exe](https://github.com/akshaykushwaha06/screenpilot/releases/latest/download/ScreenPilot.exe) (about 51 MB, built by the release workflow on `windows-latest`). Pick a provider in Settings, or choose `demo` to watch it work with no key at all.
+
 ![ScreenPilot typing a note and clicking Save in a real window](demo.gif)
 
 The clip above is a real run: ScreenPilot took a screenshot, decided where to click, clicked the note box, typed the sentence, clicked **Save**, and the app wrote the text to a file. No editing, no cuts.
@@ -54,7 +56,9 @@ Actions it can take: `click`, `double_click`, `right_click`, `type`, `press`, `h
 
 ## Install
 
-Windows 10/11 with Python 3.9 or newer.
+**The easy way:** download [ScreenPilot.exe](https://github.com/akshaykushwaha06/screenpilot/releases/latest/download/ScreenPilot.exe) and run it. No Python, no terminal.
+
+**From source:** Windows 10/11 with Python 3.9 or newer.
 
 ```bash
 git clone https://github.com/akshaykushwaha06/screenpilot.git
