@@ -19,7 +19,24 @@ pip install "PySide6-Essentials>=6.5"     # or: pip install -e ".[app]"
 python app.py
 ```
 
-Where it honestly stands: today it is the bar only. Tray icon, settings window, global hotkey and voice input are next, in that order. A Windows `.exe` and an installer will come from a GitHub Actions job on `windows-latest`, because PyInstaller cannot cross-compile a Windows binary from Linux. Nothing in this repo pretends those exist yet.
+What is in it today:
+
+- **The bar**: task box, Start, Stop, a status line that shows the current step, a dry run toggle, and a gear for settings.
+- **Tray icon** when your desktop has a system tray, with show, hide, settings and quit. With no tray available the bar simply stays on screen and says so.
+- **Settings window**: provider, model, API key, base URL, dry run default, show/hide hotkey, and the voice mode. Saved to `~/.screenpilot/config.json` with owner-only permissions, because that file can hold a key.
+- **Voice, push to talk**: hold **Talk**, speak, release. The default path sends the audio to Gemini together with the screenshot, so the spoken task and the screen arrive in one request and there is no separate transcription step. The offline path transcribes first with faster-whisper and then runs the normal text path.
+- **Typed tasks stay the default and the fallback.** Nothing needs a microphone.
+
+```bash
+pip install sounddevice                      # microphone capture, needed for Talk
+pip install faster-whisper                   # only for the offline voice path
+```
+
+The offline path downloads its Whisper model once, on first use, then works with no network. Voice mode is a setting: `gemini` (default) or `offline`.
+
+What is not here yet: a Windows `.exe` and an installer. Those come from a GitHub Actions job on `windows-latest`, because PyInstaller cannot cross-compile a Windows binary from Linux. Nothing in this repo pretends they exist yet.
+
+Honest limit on voice: I built and tested the request shape, and the audio part is verified arriving in the first request with the screenshot, but live microphone capture on Windows is the one thing I could not test myself. There is no microphone in the machine this was built on, so the Talk button is disabled there rather than pretending.
 
 Other computer-use agents are macOS-first or locked to one vendor. ScreenPilot is a small, readable Windows agent you can run today, point at any vision model, and read end to end in one sitting.
 
@@ -89,7 +106,7 @@ The demo provider replays a fixed plan, so you can watch the whole loop work bef
 
 ```bash
 python demo_app.py                 # a small form window opens
-screenpilot run "type a note and click Save" --provider demo --plan demo_plan.json
+screenpilot run "type a note and click Save" --provider demo --plan examples/demo_plan.json
 ```
 
 Every action is real. Only the decisions are scripted. This is also how the GIF above was recorded.
@@ -168,7 +185,7 @@ Everything is in `screenpilot.py`: capture, actions, providers, safety, loop, CL
 screenpilot selftest
 ```
 
-22 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap, stop file, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
+25 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap, stop file, the WAV header, that a spoken task travels with the first request only, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
 
 ## Why another agent
 
@@ -184,7 +201,7 @@ Pehle bina paisa kharch kiye try karo:
 
 ```bash
 python demo_app.py
-screenpilot run "note likho aur Save dabao" --provider demo --plan demo_plan.json
+screenpilot run "note likho aur Save dabao" --provider demo --plan examples/demo_plan.json
 ```
 
 Gemini ka free key https://aistudio.google.com/apikey se milta hai, `.env` me `GEMINI_API_KEY=` ke aage paste kar do. Pehli baar `--dry-run` lagao, wo sirf dikhata hai kya click karta, kuch chhoota nahi. Rukna ho to mouse top-left corner me le jao, ya `Ctrl+C`.

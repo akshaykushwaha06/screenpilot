@@ -693,6 +693,87 @@ def history_text(history: List[str]) -> str:
     return "Steps so far:\n" + "\n".join(history[-12:])
 
 
+# --------------------------------------------------------------------------------------
+# voice
+# --------------------------------------------------------------------------------------
+
+VOICE_SAMPLE_RATE = 16000
+
+
+def wav_bytes(samples: bytes, samplerate: int = VOICE_SAMPLE_RATE, channels: int = 1) -> bytes:
+    """Wrap raw 16-bit PCM in a RIFF/WAVE header, so providers get a real audio file."""
+    import struct
+
+    byte_rate = samplerate * channels * 2
+    header = b"RIFF" + struct.pack("<I", 36 + len(samples)) + b"WAVE"
+    header += b"fmt " + struct.pack("<IHHIIHH", 16, 1, channels, samplerate, byte_rate, channels * 2, 16)
+    header += b"data" + struct.pack("<I", len(samples))
+    return header + samples
+
+
+class Recorder:
+    """Push-to-talk recorder. Needs `sounddevice` and a microphone; Windows has both."""
+
+    def __init__(self, samplerate: int = VOICE_SAMPLE_RATE):
+        self.samplerate = samplerate
+        self._stream = None
+        self._frames: List[bytes] = []
+
+    @staticmethod
+    def available() -> bool:
+        try:
+            import sounddevice  # type: ignore
+
+            return bool(sounddevice.query_devices(kind="input"))
+        except BaseException:  # noqa: BLE001 - missing package or no device
+            return False
+
+    def start(self) -> None:
+        import sounddevice  # type: ignore
+
+        self._frames = []
+
+        def callback(indata, _frames, _time, _status):
+            self._frames.append(bytes(indata))
+
+        self._stream = sounddevice.RawInputStream(
+            samplerate=self.samplerate, channels=1, dtype="int16", callback=callback
+        )
+        self._stream.start()
+
+    def stop(self) -> bytes:
+        if self._stream is not None:
+            self._stream.stop()
+            self._stream.close()
+            self._stream = None
+        return wav_bytes(b"".join(self._frames), self.samplerate)
+
+
+def transcribe_offline(audio: bytes, model_size: str = "base") -> str:
+    """Fully local speech to text with faster-whisper. One-time model download."""
+    import tempfile
+
+    try:
+        from faster_whisper import WhisperModel  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "the offline voice path needs faster-whisper: pip install faster-whisper"
+        ) from exc
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
+        handle.write(audio)
+        path = handle.name
+    try:
+        model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        segments, _info = model.transcribe(path, language=None)
+        return " ".join(segment.text.strip() for segment in segments).strip()
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 class Provider:
     name = "base"
 
@@ -718,30 +799,40 @@ class GeminiProvider(Provider):
 
     name = "gemini"
 
-    def __init__(self, api_key: str, model: str = "", base_url: str = ""):
+    def __init__(self, api_key: str, model: str = "", base_url: str = "", audio: bytes = b""):
         if not api_key:
             raise RuntimeError("GEMINI_API_KEY is not set. Get a free key at https://aistudio.google.com/apikey")
         self.api_key = api_key
         self.model = model or os.environ.get("SCREENPILOT_MODEL") or "gemini-2.0-flash"
+        # spoken task: sent with the first screenshot, then never again
+        self._pending_audio = audio
         self.base_url = (base_url or os.environ.get("SCREENPILOT_GEMINI_BASE") or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
 
     def decide(self, task: str, shot: Shot, history: List[str]) -> Dict[str, Any]:
+        parts: List[Dict[str, Any]] = [
+            {"text": history_text(history) + "\nWhat is the next single action?"},
+            {
+                "inline_data": {
+                    "mime_type": "image/png",
+                    "data": base64.b64encode(shot.png_bytes()).decode("ascii"),
+                }
+            },
+        ]
+        if self._pending_audio:
+            # the spoken task travels with the first screenshot, so one call carries both
+            parts.insert(
+                0,
+                {
+                    "inline_data": {
+                        "mime_type": "audio/wav",
+                        "data": base64.b64encode(self._pending_audio).decode("ascii"),
+                    }
+                },
+            )
+            self._pending_audio = b""
         body = {
             "system_instruction": {"parts": [{"text": build_prompt(task, shot)}]},
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {"text": history_text(history) + "\nWhat is the next single action?"},
-                        {
-                            "inline_data": {
-                                "mime_type": "image/png",
-                                "data": base64.b64encode(shot.png_bytes()).decode("ascii"),
-                            }
-                        },
-                    ],
-                }
-            ],
+            "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"temperature": 0.1, "maxOutputTokens": 400},
         }
         data = _post_json(
@@ -834,12 +925,12 @@ DEFAULT_DEMO_PLAN: List[Dict[str, Any]] = [
 ]
 
 
-def make_provider(cfg: Config, plan_file: str = "") -> Provider:
+def make_provider(cfg: Config, plan_file: str = "", audio: bytes = b"") -> Provider:
     provider = (cfg.provider or "gemini").lower()
     if provider == "demo":
         return DemoProvider(plan_file=plan_file)
     if provider == "gemini":
-        return GeminiProvider(api_key=os.environ.get("GEMINI_API_KEY", ""), model=cfg.model)
+        return GeminiProvider(api_key=os.environ.get("GEMINI_API_KEY", ""), model=cfg.model, audio=audio)
     if provider in {"openai", "openai-compatible", "groq", "openrouter"}:
         return OpenAICompatProvider(api_key=os.environ.get("OPENAI_API_KEY", ""), model=cfg.model)
     if provider == "ollama":
@@ -1361,6 +1452,37 @@ try:  # tests are part of the file on purpose: one file, and it can prove itself
             self.assertEqual(action, {"action": "press", "key": "enter"})
             self.assertEqual(seen["url"], "http://localhost:11434/v1/chat/completions")
             self.assertTrue(seen["body"]["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,"))
+
+        def test_wav_bytes_has_a_real_header(self):
+            data = wav_bytes(b"\x00\x01" * 8, 16000)
+            self.assertTrue(data.startswith(b"RIFF"))
+            self.assertEqual(data[8:12], b"WAVE")
+            self.assertIn(b"data", data)
+            self.assertEqual(len(data), 44 + 16)
+
+        def test_spoken_task_travels_with_the_first_request_only(self):
+            shot = FakeCapture().shot
+            seen = []
+
+            def fake_post(url, body, headers, timeout=90):
+                parts = body["contents"][0]["parts"]
+                seen.append([part.get("inline_data", {}).get("mime_type") for part in parts])
+                return {"candidates": [{"content": {"parts": [{"text": '{"action":"click","x":1,"y":2}'}]}}]}
+
+            with mock.patch.object(sys.modules[__name__], "_post_json", fake_post):
+                provider = GeminiProvider(api_key="k", audio=wav_bytes(b"\x00\x00" * 4))
+                provider.decide("task", shot, [])
+                provider.decide("task", shot, ["step 1: click(1, 2)"])
+            self.assertIn("audio/wav", seen[0])
+            self.assertIn("image/png", seen[0])
+            self.assertNotIn("audio/wav", seen[1])
+
+        def test_offline_transcription_explains_a_missing_package(self):
+            try:
+                import faster_whisper  # noqa: F401
+            except ImportError:
+                with self.assertRaises(RuntimeError):
+                    transcribe_offline(b"RIFF0000WAVE")
 
         def test_provider_factory(self):
             cfg = Config.from_env(provider="demo")
