@@ -1,0 +1,38 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build and runtime dependencies
+        run: pip install pillow mss pyautogui PySide6-Essentials pyinstaller
+      - name: Build the single-file exe
+        run: pyinstaller --noconfirm --onefile --windowed --name ScreenPilot --add-data "icon.png;." app.py
+      - name: List what was built
+        run: dir dist
+      - name: Keep the exe as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScreenPilot-windows
+          path: dist/ScreenPilot.exe
+      - name: Attach the exe to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/ScreenPilot.exe
+          body: |
+            ScreenPilot ${{ github.ref_name }} for Windows.
+
+            Download ScreenPilot.exe and run it. No Python needed. The first run asks for a provider key in Settings, or pick the demo provider to watch it work with no key at all.
