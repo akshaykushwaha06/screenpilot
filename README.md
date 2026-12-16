@@ -36,7 +36,7 @@ pip install faster-whisper                   # only for the offline voice path
 
 The offline path downloads its Whisper model once, on first use, then works with no network. Voice mode is a setting: `gemini` (default) or `offline`.
 
-What is not here yet: a Windows `.exe` and an installer. Those come from a GitHub Actions job on `windows-latest`, because PyInstaller cannot cross-compile a Windows binary from Linux. Nothing in this repo pretends they exist yet.
+The `.exe` is built by a GitHub Actions job on `windows-latest`, because PyInstaller cannot cross-compile a Windows binary from Linux, and it is attached to each tagged release. There is no installer yet, only the single executable.
 
 Honest limit on voice: I built and tested the request shape, and the audio part is verified arriving in the first request with the screenshot, but live microphone capture on Windows is the one thing I could not test myself. There is no microphone in the machine this was built on, so the Talk button is disabled there rather than pretending.
 
@@ -145,7 +145,18 @@ An agent that moves your mouse deserves suspicion. The headline is simple: **it 
 - **No secrets in the prompt.** The system prompt tells the model never to type passwords or card numbers. It is a rule, not a guarantee, so still keep it away from your banking apps.
 - **No shell action.** There is no `exec` action to reach for.
 
-What it does not have yet: per-app window capture, voice input, and any kind of sandbox. Run it on a desktop you are happy to watch.
+What it does not have yet: per-app window capture and any kind of sandbox. Run it on a desktop you are happy to watch.
+
+## Known limits
+
+These are the things I could not verify myself, written down so you can weigh them before you run it.
+
+- **Not yet run on a real Windows desktop.** The executable is built and its tests pass on GitHub's `windows-latest` runners, but no one has launched it on an actual Windows machine. If it fails to start for you, that is a bug, not you: open an issue and it gets fixed.
+- **Live microphone input is untested.** The push-to-talk request shape is tested with recorded audio and the audio part is verified arriving with the screenshot, but there is no microphone in the machine this was built on. The Talk button disables itself when it finds no input device.
+- **No code signing.** The executable is unsigned, so Windows SmartScreen shows "Windows protected your PC" the first time. More info, then Run anyway. Signing needs a paid certificate, and this project has no budget.
+- **The model's own judgement is untested against a live key.** Every end-to-end run here used the built-in demo provider or a local stand-in model server. What is verified is the request shape sent to Gemini and to OpenAI-compatible endpoints, not how a real model behaves on your screen.
+- **Linux and macOS are development targets.** The input path there is `pyautogui` when it works and `xdotool` otherwise, tested headless. Windows is the platform this is for.
+- **The gate reads descriptions, not intentions.** A model that mislabels a button can still get a risky click past the check. The gate raises the cost of a mistake; it does not remove it.
 
 ## Providers
 
@@ -217,9 +228,8 @@ Gemini ka free key https://aistudio.google.com/apikey se milta hai, `.env` me `G
 
 - Per-window capture so the model sees only the app you choose.
 - Element boxes instead of raw coordinates.
-- Voice input.
-- A tiny tray app with a stop button.
 - Replayable traces so a run can be reviewed like a video.
+- An installer, and a signed build so SmartScreen stays quiet.
 
 Pull requests are welcome, especially Windows edge cases: multi-monitor, high DPI, UAC prompts.
 
