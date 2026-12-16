@@ -71,8 +71,8 @@ screenpilot run "open notepad and type hello world"
 The demo provider replays a fixed plan, so you can watch the whole loop work before you sign up for anything.
 
 ```bash
-python examples/demo_app.py                 # a small form window opens
-screenpilot run "type a note and click Save" --provider demo --plan examples/demo_plan.json
+python demo_app.py                 # a small form window opens
+screenpilot run "type a note and click Save" --provider demo --plan demo_plan.json
 ```
 
 Every action is real. Only the decisions are scripted. This is also how the GIF above was recorded.
@@ -166,8 +166,8 @@ Bhai, ye kya hai: ek chhota Python agent jo aapki screen dekhta hai aur mouse-ke
 Pehle bina paisa kharch kiye try karo:
 
 ```bash
-python examples/demo_app.py
-screenpilot run "note likho aur Save dabao" --provider demo --plan examples/demo_plan.json
+python demo_app.py
+screenpilot run "note likho aur Save dabao" --provider demo --plan demo_plan.json
 ```
 
 Gemini ka free key https://aistudio.google.com/apikey se milta hai, `.env` me `GEMINI_API_KEY=` ke aage paste kar do. Pehli baar `--dry-run` lagao, wo sirf dikhata hai kya click karta, kuch chhoota nahi. Rukna ho to mouse top-left corner me le jao, ya `Ctrl+C`.
