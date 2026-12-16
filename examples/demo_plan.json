@@ -1,0 +1,6 @@
+[
+  {"action": "open", "app": "notepad"},
+  {"action": "wait", "seconds": 1.5},
+  {"action": "type", "text": "Hello from ScreenPilot"},
+  {"action": "done", "summary": "Opened Notepad and typed a line."}
+]
