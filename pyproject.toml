@@ -14,6 +14,7 @@ keywords = ["ai-agent", "computer-use", "windows", "automation", "pyautogui", "v
 dependencies = ["pillow>=10.0", "mss>=9.0", "pyautogui>=0.9.54"]
 
 [project.optional-dependencies]
+app = ["PySide6-Essentials>=6.5"]
 hotkey = ["keyboard>=0.13.5"]
 
 [project.scripts]

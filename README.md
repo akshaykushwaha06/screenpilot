@@ -2,9 +2,24 @@
 
 **A Windows-first AI agent that looks at your screen and does the clicking. One Python file, no framework, MIT.**
 
+![The ScreenPilot bar taking a task, driving a real window, then a dry run that changes nothing, then Stop](app-demo.gif)
+
+One real session, no edits: the bar takes the task, the engine clicks and types in a real window, the same task in dry run changes nothing, and Stop ends a run mid-step.
+
 ![ScreenPilot typing a note and clicking Save in a real window](demo.gif)
 
 The clip above is a real run: ScreenPilot took a screenshot, decided where to click, clicked the note box, typed the sentence, clicked **Save**, and the app wrote the text to a file. No editing, no cuts.
+
+## The desktop app (in progress)
+
+`python app.py` opens a floating, always-on-top bar: a task box, **Start**, **Stop**, a status line that shows the current step, and a **dry run** toggle. It drives the same engine as the command line.
+
+```bash
+pip install "PySide6-Essentials>=6.5"     # or: pip install -e ".[app]"
+python app.py
+```
+
+Where it honestly stands: today it is the bar only. Tray icon, settings window, global hotkey and voice input are next, in that order. A Windows `.exe` and an installer will come from a GitHub Actions job on `windows-latest`, because PyInstaller cannot cross-compile a Windows binary from Linux. Nothing in this repo pretends those exist yet.
 
 Other computer-use agents are macOS-first or locked to one vendor. ScreenPilot is a small, readable Windows agent you can run today, point at any vision model, and read end to end in one sitting.
 
@@ -34,6 +49,8 @@ Or straight from GitHub:
 
 ```bash
 pip install "git+https://github.com/akshaykushwaha06/screenpilot.git"
+# with the Qt bar:
+pip install "screenpilot[app] @ git+https://github.com/akshaykushwaha06/screenpilot.git"
 ```
 
 Add a key (free tier is enough):

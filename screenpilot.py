@@ -454,16 +454,66 @@ class XdotoolBackend:
     def _move(self, x: int, y: int) -> None:
         subprocess.run(["xdotool", "mousemove", "--sync", str(x), str(y)], check=True, capture_output=True)
 
+    def _window_at(self, x: int, y: int) -> str:
+        """Smallest visible window containing (x, y).
+
+        xdotool's own pointer lookup reports window 0 on a bare X server with no window
+        manager, so the containing window is found by testing each visible window box.
+        """
+        try:
+            ids = subprocess.run(
+                ["xdotool", "search", "--onlyvisible", "--name", ".*"],
+                check=True, capture_output=True, text=True,
+            ).stdout.split()
+        except Exception:  # noqa: BLE001
+            return ""
+        best = ""
+        best_area = None
+        for wid in ids:
+            try:
+                geo = subprocess.run(
+                    ["xdotool", "getwindowgeometry", "--shell", wid],
+                    check=True, capture_output=True, text=True,
+                ).stdout
+            except Exception:  # noqa: BLE001
+                continue
+            values = dict(line.split("=", 1) for line in geo.splitlines() if "=" in line)
+            try:
+                wx, wy = int(values["X"]), int(values["Y"])
+                ww, wh = int(values["WIDTH"]), int(values["HEIGHT"])
+            except (KeyError, ValueError):
+                continue
+            if wx <= x <= wx + ww and wy <= y <= wy + wh:
+                area = ww * wh
+                if best_area is None or area < best_area:
+                    best, best_area = wid, area
+        return best
+
+    def _focus_under_pointer(self, x: int, y: int) -> None:
+        """Give keyboard focus to the window that was just clicked.
+
+        X11 sends synthetic keystrokes to whichever window holds focus, which is often not
+        the window that was clicked (an always-on-top helper window, for example).
+        """
+        window = self._window_at(x, y)
+        if window and window != "0":
+            subprocess.run(["xdotool", "windowfocus", "--sync", window], check=False, capture_output=True)
+            subprocess.run(["xdotool", "windowactivate", "--sync", window], check=False, capture_output=True)
+            time.sleep(0.1)
+
     def click(self, x: int, y: int) -> None:
         self._move(x, y)
+        self._focus_under_pointer(x, y)  # a human click focuses the window, then clicks
         self._run("click", "1")
 
     def double_click(self, x: int, y: int) -> None:
         self._move(x, y)
+        self._focus_under_pointer(x, y)
         self._run("click", "--repeat", "2", "--delay", "120", "1")
 
     def right_click(self, x: int, y: int) -> None:
         self._move(x, y)
+        self._focus_under_pointer(x, y)
         self._run("click", "3")
 
     def type_text(self, text: str) -> None:
