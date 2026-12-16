@@ -32,7 +32,3 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/ScreenPilot.exe
-          body: |
-            ScreenPilot ${{ github.ref_name }} for Windows.
-
-            Download ScreenPilot.exe and run it. No Python needed. The first run asks for a provider key in Settings, or pick the demo provider to watch it work with no key at all.
