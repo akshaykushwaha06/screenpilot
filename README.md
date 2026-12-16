@@ -8,6 +8,8 @@ One real session, no edits: the bar takes the task, the engine clicks and types 
 
 **Windows, no Python:** [download ScreenPilot.exe](https://github.com/akshaykushwaha06/screenpilot/releases/latest/download/ScreenPilot.exe) (about 51 MB, built by the release workflow on `windows-latest`). Pick a provider in Settings, or choose `demo` to watch it work with no key at all.
 
+> **Before you run it: it looks at your screen.** With a remote vision provider configured (Gemini, OpenAI, or any OpenAI-compatible endpoint), the screenshot leaves your machine and reaches that provider before the approval gate is ever consulted. The gate decides whether an *action* runs; it is not a shield over your screen. The `demo` provider and `--dry-run` send nothing anywhere: no network call, no key, no screenshot leaving the machine.
+
 ![ScreenPilot typing a note and clicking Save in a real window](demo.gif)
 
 The clip above is a real run: ScreenPilot took a screenshot, decided where to click, clicked the note box, typed the sentence, clicked **Save**, and the app wrote the text to a file. No editing, no cuts.
@@ -135,6 +137,8 @@ ScreenPilot 0.1.0 | provider=gemini | dry_run=True | max_steps=25
 
 An agent that moves your mouse deserves suspicion. The headline is simple: **it shows you what it is about to do, and asks before anything that sends, deletes or pays.**
 
+The gate guards actions, not your screen. With a remote provider, the screenshot has already been sent by the time a gate appears, so the gate cannot take back what the provider has seen. Run it with `demo` or `--dry-run` first, and keep it off screens you would not show a stranger.
+
 - **Risky-action gate.** Before a step that sends, deletes, pays, submits, posts, uploads, signs in, or types anything that looks like a password or card detail, the run pauses. The bar shows the step in one line, why it was flagged, and three choices: Approve, Skip this step, Stop. Nothing happens until you answer. The classification is deliberately conservative: a click with no readable description of its target counts as risky, because a wrong prompt costs a click and a missed one costs your work. "Always approve this app for this session" exists for a long job and is off by default. Every decision goes into the step log. In the terminal the same gate asks `[a]pprove / [s]kip / [x] stop`, and with no terminal to ask in, it stops instead of guessing. `--yes` turns it off, for screens you fully trust.
 - **Dry run** shows the plan and does nothing. It never reaches the gate, because nothing is ever executed.
 - **Step cap.** `--max-steps` (default 25) ends the run. It cannot loop forever.
@@ -153,7 +157,8 @@ These are the things I could not verify myself, written down so you can weigh th
 
 - **Not yet run on a real Windows desktop.** The executable is built and its tests pass on GitHub's `windows-latest` runners, but no one has launched it on an actual Windows machine. If it fails to start for you, that is a bug, not you: open an issue and it gets fixed.
 - **Live microphone input is untested.** The push-to-talk request shape is tested with recorded audio and the audio part is verified arriving with the screenshot, but there is no microphone in the machine this was built on. The Talk button disables itself when it finds no input device.
-- **No code signing.** The executable is unsigned, so Windows SmartScreen shows "Windows protected your PC" the first time. More info, then Run anyway. Signing needs a paid certificate, and this project has no budget.
+- **Unsigned, and a test build.** The executable has no code signature, so Windows SmartScreen will warn about it, and nobody has run it on a real Windows desktop yet. Treat it as a test build rather than something to install on a machine you care about: the safer first run is a throwaway Windows test VM with no personal accounts, no API keys and no saved logins, using the `demo` provider or a dry run. Signing needs a paid certificate and this project has no budget.
+- **Screenshots leave the machine when you use a remote provider.** That happens before the approval gate is consulted. See the warning at the top; `demo` and `--dry-run` send nothing.
 - **The model's own judgement is untested against a live key.** Every end-to-end run here used the built-in demo provider or a local stand-in model server. What is verified is the request shape sent to Gemini and to OpenAI-compatible endpoints, not how a real model behaves on your screen.
 - **Linux and macOS are development targets.** The input path there is `pyautogui` when it works and `xdotool` otherwise, tested headless. Windows is the platform this is for.
 - **The gate reads descriptions, not intentions.** A model that mislabels a button can still get a risky click past the check. The gate raises the cost of a mistake; it does not remove it.
