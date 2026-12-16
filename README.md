@@ -133,9 +133,10 @@ ScreenPilot 0.1.0 | provider=gemini | dry_run=True | max_steps=25
 
 ## Safety, plainly
 
-An agent that moves your mouse deserves suspicion. These are the guardrails, and they are all in the file:
+An agent that moves your mouse deserves suspicion. The headline is simple: **it shows you what it is about to do, and asks before anything that sends, deletes or pays.**
 
-- **Dry run** shows the plan and does nothing.
+- **Risky-action gate.** Before a step that sends, deletes, pays, submits, posts, uploads, signs in, or types anything that looks like a password or card detail, the run pauses. The bar shows the step in one line, why it was flagged, and three choices: Approve, Skip this step, Stop. Nothing happens until you answer. The classification is deliberately conservative: a click with no readable description of its target counts as risky, because a wrong prompt costs a click and a missed one costs your work. "Always approve this app for this session" exists for a long job and is off by default. Every decision goes into the step log. In the terminal the same gate asks `[a]pprove / [s]kip / [x] stop`, and with no terminal to ask in, it stops instead of guessing. `--yes` turns it off, for screens you fully trust.
+- **Dry run** shows the plan and does nothing. It never reaches the gate, because nothing is ever executed.
 - **Step cap.** `--max-steps` (default 25) ends the run. It cannot loop forever.
 - **Readable log.** Every run writes JSONL to `.screenpilot/logs/run-<timestamp>.jsonl`: the task, every action, every rejection, and why it stopped.
 - **Stop, always.** Move the mouse to the top-left corner (pyautogui failsafe), press `ctrl+alt+q` or double-tap `Esc` (`pip install keyboard` enables both), press `Ctrl+C`, or create a file named `.screenpilot_stop` in the working directory.
@@ -189,11 +190,13 @@ Everything is in `screenpilot.py`: capture, actions, providers, safety, loop, CL
 screenpilot selftest
 ```
 
-25 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap, stop file, the WAV header, that a spoken task travels with the first request only, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
+35 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap, stop file, the WAV header, that a spoken task travels with the first request only, one test per risky class (send, delete, pay, submit, a secret-looking keystroke), that a plain click is not gated, that a dry run never asks, that approve, skip and stop are all honoured and logged, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
 
 ## Why another agent
 
 Freefall (https://github.com/walidboulanouar/freefall) is a lovely macOS voice-and-screen agent, and its open issue #63 asks for Windows and Linux clients. That is the gap this fills, in the smallest honest way: one file, no framework, no native build step, Windows first, and a dry-run mode you can trust before you let it touch your mouse.
+
+Where we differ today, stated as fact: Freefall is macOS only and its Windows support is still pending, while ScreenPilot runs on Windows now, with the approval gate built in from the first release. Freefall's own release notes put the promise well, "shows you what it is about to do, and asks before anything that sends, deletes or pays", and that promise belongs in every agent, not one.
 
 ScreenPilot is not a Freefall client, not affiliated with it, and does not speak its protocol. It is a separate, small agent with the same idea: the model looks, the program acts, and the human can stop it.
 

@@ -187,6 +187,7 @@ class PilotWorker(QThread):
 
     step = Signal(str)
     done = Signal(str)
+    approval_needed = Signal(str, str)
 
     def __init__(self, task: str, dry_run: bool, max_steps: int, provider: Any, parent=None):
         super().__init__(parent)
@@ -195,9 +196,29 @@ class PilotWorker(QThread):
         self.max_steps = max_steps
         self.provider = provider
         self.stop_event = threading.Event()
+        self.session_approve = False
+        self._decision = None
+        self._decision_ready = threading.Event()
 
     def stop(self) -> None:
         self.stop_event.set()
+        self._decision = "stop"
+        self._decision_ready.set()
+
+    def request_approval(self, described: str, reason: str) -> str:
+        """Called by the engine for a risky step. Blocks this thread until the bar answers."""
+        if self.session_approve:
+            return "approve"
+        self._decision = None
+        self._decision_ready.clear()
+        self.approval_needed.emit(described, reason)
+        if not self._decision_ready.wait(timeout=600):
+            return "stop"
+        return self._decision or "stop"
+
+    def resolve(self, decision: str) -> None:
+        self._decision = decision
+        self._decision_ready.set()
 
     def run(self) -> None:
         try:
@@ -209,6 +230,7 @@ class PilotWorker(QThread):
                 max_steps=self.max_steps,
                 stop=EngineStop(self.stop_event),
                 echo=lambda line: self.step.emit(str(line)),
+                approve=self.request_approval,
             )
             self.done.emit(result.stopped_reason)
         except Exception as exc:  # noqa: BLE001 - show the failure in the bar
@@ -328,10 +350,41 @@ class Bar(QWidget):
         self.status.setStyleSheet("color:#9fb0cf;font-size:12px;")
         outer.addWidget(self.status)
 
+        # approval panel, hidden until a risky step needs a human yes
+        self.approval_box = QWidget()
+        approval_layout = QVBoxLayout(self.approval_box)
+        approval_layout.setContentsMargins(0, 4, 0, 0)
+        approval_layout.setSpacing(6)
+        self.approval_text = QLabel("")
+        self.approval_text.setWordWrap(True)
+        self.approval_text.setStyleSheet("color:#ffd9a0;font-size:12px;")
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        self.approve = QPushButton("Approve")
+        self.skip = QPushButton("Skip")
+        self.deny = QPushButton("Stop")
+        for button in (self.approve, self.skip, self.deny):
+            button.setStyleSheet(
+                "QPushButton{background:#1f2a44;color:#e8eefc;border:1px solid #3b82f6;"
+                "border-radius:8px;padding:6px 14px;font-size:12px;font-weight:600;}"
+            )
+            buttons.addWidget(button)
+        self.always = QCheckBox("always approve this app for this session")
+        self.always.setStyleSheet("color:#9fb0cf;font-size:11px;")
+        buttons.addWidget(self.always)
+        buttons.addStretch(1)
+        approval_layout.addWidget(self.approval_text)
+        approval_layout.addLayout(buttons)
+        self.approval_box.setVisible(False)
+        outer.addWidget(self.approval_box)
+
         self.start.clicked.connect(self.on_start)
         self.stop.clicked.connect(self.on_stop)
         self.mic.pressed.connect(self.on_mic_down)
         self.mic.released.connect(self.on_mic_up)
+        self.approve.clicked.connect(lambda: self._resolve("approve"))
+        self.skip.clicked.connect(lambda: self._resolve("skip"))
+        self.deny.clicked.connect(lambda: self._resolve("stop"))
         self.gear.clicked.connect(self.open_settings)
         self.task.returnPressed.connect(self.on_start)
 
@@ -459,7 +512,24 @@ class Bar(QWidget):
         self.worker = PilotWorker(task, dry_run, cfg.max_steps, provider, self)
         self.worker.step.connect(self.on_step)
         self.worker.done.connect(self.on_done)
+        self.worker.approval_needed.connect(self.on_approval_needed)
         self.worker.start()
+
+    def on_approval_needed(self, described: str, reason: str) -> None:
+        self.resize(self.width(), 170)
+        self.approval_text.setText(f"Needs your yes: {described}\nbecause {reason}")
+        self.approval_box.setVisible(True)
+        self.status.setText("waiting for your decision")
+
+    def _resolve(self, decision: str) -> None:
+        if self.worker is None:
+            return
+        if decision == "approve" and self.always.isChecked():
+            self.worker.session_approve = True
+        self.approval_box.setVisible(False)
+        self.resize(self.width(), 122)
+        self.worker.resolve(decision)
+        self.status.setText(f"you chose: {decision}")
 
     def on_stop(self) -> None:
         if self.worker and self.worker.isRunning():

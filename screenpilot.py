@@ -278,6 +278,10 @@ def validate_action(action: Dict[str, Any], shot: Shot) -> Dict[str, Any]:
     if kind not in ACTIONS:
         raise ActionError(f"unknown action {kind!r}. Use one of: {', '.join(sorted(ACTIONS))}")
     out: Dict[str, Any] = {"action": kind}
+    for extra in ("label", "why"):
+        value = action.get(extra)
+        if isinstance(value, str) and value.strip():
+            out[extra] = value.strip()[:200]
 
     if kind in POINT_ACTIONS:
         try:
@@ -578,6 +582,13 @@ class Executor:
         if self.dry_run or kind == "done":
             return described
 
+        if kind == "open":
+            self._open_app(action["app"])
+            return described
+        if kind == "wait":
+            time.sleep(action["seconds"])
+            return described
+
         backend = self._resolve()
         if kind == "click":
             backend.click(action["x"], action["y"])
@@ -593,15 +604,93 @@ class Executor:
             backend.hotkey(action["keys"])
         elif kind == "scroll":
             backend.scroll(action["clicks"])
-        elif kind == "open":
-            self._open_app(action["app"])
-        elif kind == "wait":
-            time.sleep(action["seconds"])
         return described
+
+    def _open_app(self, app: str) -> None:
+        """Launch an application or a link with the platform's own opener."""
+        platform = _platform_key()
+        target = APP_ALIASES.get(app.lower(), {}).get(platform, app)
+        if platform == "win":
+            if target.startswith("start "):
+                os.startfile(target[len("start "):])
+            else:
+                subprocess.Popen(["cmd", "/c", "start", "", target], shell=False)
+        elif platform == "darwin":
+            subprocess.Popen(["open", "-a", target])
+        else:
+            if target.startswith("http"):
+                subprocess.Popen(["xdg-open", target])
+            else:
+                subprocess.Popen([target])
 
 # --------------------------------------------------------------------------------------
 # safety
 # --------------------------------------------------------------------------------------
+
+RISKY_WORDS = {
+    "send", "submit", "delete", "remove", "erase", "discard", "pay", "payment", "buy",
+    "purchase", "order", "checkout", "transfer", "post", "publish", "upload", "share",
+    "confirm", "subscribe", "unsubscribe", "uninstall", "format", "approve", "allow",
+    "grant", "sign in", "log in", "login", "password", "passcode", "pin", "otp",
+    "one time code", "card", "cvv", "cvc", "expiry", "bank", "upi", "ifsc",
+    "account number", "security code", "wallet", "refund", "cancel booking",
+}
+
+# text that looks like a secret should never be typed without a human looking
+SECRET_PATTERNS = (
+    r"\b\d{12,19}\b",            # card-like digit run
+    r"\b\d{3,4}\s*/\s*\d{2,4}\b",  # expiry 12/28
+    r"\b\d{4,8}\b(?=.*code)",   # otp-ish
+)
+
+
+def looks_secret(text: str) -> bool:
+    lowered = text.lower()
+    if any(word in lowered for word in ("password", "passwd", "cvv", "cvc", "pin ")):
+        return True
+    return any(re.search(pattern, lowered) for pattern in SECRET_PATTERNS)
+
+
+def classify_action(action: Dict[str, Any]) -> Tuple[bool, str]:
+    """Is this action risky enough to need a human yes? Conservative on purpose.
+
+    Returns (risky, reason). Anything we cannot read clearly is treated as risky:
+    a missed prompt costs the user a click, a missed delete costs them their work.
+    """
+    kind = action.get("action", "")
+    label = str(action.get("label", "")).strip()
+    why = str(action.get("why", "")).strip()
+    text = str(action.get("text", ""))
+    haystack = f"{label} {why}".lower().strip()
+
+    if kind in {"wait", "done", "scroll"}:
+        return False, ""
+
+    if kind == "type":
+        if looks_secret(text):
+            return True, "types something that looks like a password or card detail"
+        for word in RISKY_WORDS:
+            if word in haystack:
+                return True, f'types into something described as "{word}"'
+        return False, ""
+
+    if kind in {"click", "double_click", "right_click", "press", "hotkey"}:
+        if not haystack:
+            return True, "no description of what it is clicking, so it cannot be checked"
+        for word in RISKY_WORDS:
+            if word in haystack:
+                return True, f'acts on something described as "{word}"'
+        return False, ""
+
+    if kind == "open":
+        app = str(action.get("app", "")).lower()
+        if app.startswith("http") or app.startswith("www"):
+            return True, "opens a link"
+        return False, ""
+
+    return True, f"unrecognised action {kind!r}"
+
+
 
 
 class StopController:
@@ -669,6 +758,9 @@ The screenshot you receive is {width}x{height} pixels. Give click coordinates in
 Rules:
 - One small action per turn, then look at the next screenshot before deciding again.
 - Click the middle of a control, not its edge.
+- Every click, press and hotkey needs a short "label": the text on the control you are
+  acting on, exactly as it reads on screen, and a one line "why". A person uses these to
+  decide whether to approve the step, so a wrong or missing label will block you.
 - Prefer a keyboard shortcut over hunting for a menu.
 - Never type passwords, card numbers or other secrets.
 - If the screen does not show what you expected, say so in the next action you take
@@ -1017,6 +1109,7 @@ def run_task(
     echo=print,
     repeat_limit: int = 3,
     bad_reply_limit: int = 3,
+    approve: Optional[Any] = None,
 ) -> RunResult:
     """Capture, decide, act, repeat. Every step is validated before anything happens."""
     capture = capture or capture_screen
@@ -1079,6 +1172,38 @@ def run_task(
             if logger:
                 logger.write({"event": "loop_guard", "step": step, "action": described, "time": now_iso()})
             break
+
+        if not executor.dry_run:
+            risky, reason = classify_action(action)
+            if risky:
+                decision = "stop"
+                if approve is not None:
+                    try:
+                        decision = approve(described, reason)
+                    except Exception as exc:  # noqa: BLE001 - a broken prompt must not auto-approve
+                        echo(f"[screenpilot] approval failed, stopping: {exc}")
+                        decision = "stop"
+                if logger:
+                    logger.write(
+                        {
+                            "event": "approval",
+                            "step": step,
+                            "action": described,
+                            "reason": reason,
+                            "decision": decision,
+                            "time": now_iso(),
+                        }
+                    )
+                if decision == "stop":
+                    reason_text = f"risky action not approved: {described} ({reason})"
+                    echo(f"[screenpilot] {reason_text}")
+                    reason = reason_text
+                    break
+                if decision == "skip":
+                    echo(f"[{step}] skipped: {described} ({reason})")
+                    history.append(f"step {step}: skipped {described} because {reason}")
+                    continue
+                echo(f"[{step}] approved: {described} ({reason})")
 
         try:
             outcome = executor.perform(action)
@@ -1171,10 +1296,30 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--model", default=None, help="model id for the chosen provider")
     run.add_argument("--plan", default="", help="JSON plan file for the demo provider")
     run.add_argument("--log-dir", default=None, help="where to write the per-run JSONL log")
+    run.add_argument(
+        "--yes",
+        action="store_true",
+        help="approve risky actions without asking (send, delete, pay, submit). Use only on a screen you trust",
+    )
 
     sub.add_parser("doctor", help="check dependencies, screen capture and provider settings")
     sub.add_parser("selftest", help="run the built-in test suite (no GUI, no key needed)")
     return parser
+
+
+def ask_approval(described: str, reason: str) -> str:
+    """Ask a human before a risky step. No terminal means no approval, which means stop."""
+    if not sys.stdin or not sys.stdin.isatty():
+        print(f"screenpilot: needs approval and there is no terminal to ask in: {described} ({reason})")
+        return "stop"
+    print(f"\n  about to: {described}")
+    print(f"  why this needs you: {reason}")
+    answer = input("  [a]pprove once, [s]kip this step, [x] stop: ").strip().lower()
+    if answer.startswith("a"):
+        return "approve"
+    if answer.startswith("s"):
+        return "skip"
+    return "stop"
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1219,7 +1364,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"log : {logger.path}")
     if cfg.dry_run:
         print("dry run: nothing will be clicked or typed. The screen will not change, so the model may repeat itself.")
-    result = run_task(args.task, provider, executor, max_steps=cfg.max_steps, logger=logger)
+    result = run_task(
+        args.task,
+        provider,
+        executor,
+        max_steps=cfg.max_steps,
+        logger=logger,
+        approve=None if args.yes else ask_approval,
+    )
     logger.close()
     print(f"finished: {result.stopped_reason} | steps={result.steps} | log={logger.path}")
     if result.finished:
@@ -1483,6 +1635,116 @@ try:  # tests are part of the file on purpose: one file, and it can prove itself
             except ImportError:
                 with self.assertRaises(RuntimeError):
                     transcribe_offline(b"RIFF0000WAVE")
+
+        def test_gate_flags_send(self):
+            risky, reason = classify_action(
+                {"action": "click", "x": 1, "y": 2, "label": "Send", "why": "send the message"}
+            )
+            self.assertTrue(risky)
+            self.assertIn("send", reason)
+
+        def test_gate_flags_delete(self):
+            risky, _ = classify_action({"action": "click", "x": 1, "y": 2, "label": "Delete file"})
+            self.assertTrue(risky)
+
+        def test_gate_flags_pay(self):
+            risky, _ = classify_action({"action": "click", "x": 1, "y": 2, "label": "Pay now"})
+            self.assertTrue(risky)
+
+        def test_gate_flags_submit_and_secret_typing(self):
+            risky, _ = classify_action({"action": "click", "x": 1, "y": 2, "label": "Submit application"})
+            self.assertTrue(risky)
+            risky, reason = classify_action(
+                {"action": "type", "text": "4111 1111 1111 1111", "label": "Card number"}
+            )
+            self.assertTrue(risky)
+            self.assertIn("card", reason)
+
+        def test_gate_flags_a_click_with_no_description(self):
+            risky, reason = classify_action({"action": "click", "x": 1, "y": 2})
+            self.assertTrue(risky)
+            self.assertIn("cannot be checked", reason)
+
+        def test_gate_allows_a_plain_click_and_a_wait(self):
+            self.assertFalse(classify_action({"action": "click", "x": 1, "y": 2, "label": "Note"})[0])
+            self.assertFalse(classify_action({"action": "wait", "seconds": 1})[0])
+            self.assertFalse(classify_action({"action": "done", "summary": "finished"})[0])
+
+        def test_dry_run_never_asks_for_approval(self):
+            def must_not_be_called(*_args):
+                raise AssertionError("dry run asked for approval")
+
+            plan = [{"action": "click", "x": 5, "y": 5, "label": "Delete file"}]
+            result = run_task(
+                "dry",
+                DemoProvider(plan=plan),
+                Executor(dry_run=True),
+                max_steps=2,
+                capture=FakeCapture(),
+                echo=lambda *_: None,
+                approve=must_not_be_called,
+            )
+            self.assertEqual(result.steps, 2)  # the click plus the done reply
+
+        def test_approval_decisions_are_honoured_and_logged(self):
+            import tempfile
+
+            class RecordingExecutor(Executor):
+                def __init__(self):
+                    super().__init__(dry_run=False)
+                    self.performed = []
+
+                def perform(self, action):
+                    self.performed.append(action["action"])
+                    return describe_action(action)
+
+            plan = [
+                {"action": "click", "x": 5, "y": 5, "label": "Send"},
+                {"action": "click", "x": 6, "y": 6, "label": "Delete"},
+                {"action": "done", "summary": "ok"},
+            ]
+            decisions = iter(["approve", "skip"])
+            with tempfile.TemporaryDirectory() as tmp:
+                logger = StepLogger(Path(tmp), "gate", False, "demo")
+                executor = RecordingExecutor()
+                result = run_task(
+                    "gate",
+                    DemoProvider(plan=plan),
+                    executor,
+                    max_steps=5,
+                    logger=logger,
+                    capture=FakeCapture(),
+                    echo=lambda *_: None,
+                    approve=lambda described, reason: next(decisions),
+                )
+                logger.close()
+                events = [json.loads(line) for line in logger.path.read_text().strip().splitlines()]
+            self.assertTrue(result.finished)
+            self.assertEqual(executor.performed, ["click"])  # the skip was not performed
+            approvals = [event for event in events if event["event"] == "approval"]
+            self.assertEqual([event["decision"] for event in approvals], ["approve", "skip"])
+
+        def test_denied_approval_stops_the_run(self):
+            plan = [{"action": "click", "x": 5, "y": 5, "label": "Pay now"}]
+            result = run_task(
+                "denied",
+                DemoProvider(plan=plan),
+                Executor(dry_run=False),
+                max_steps=3,
+                capture=FakeCapture(),
+                echo=lambda *_: None,
+                approve=lambda described, reason: "stop",
+            )
+            self.assertIn("not approved", result.stopped_reason)
+            self.assertEqual(result.steps, 0)
+
+        def test_open_action_reaches_the_opener(self):
+            calls = []
+            executor = Executor(dry_run=False)
+            executor._open_app = lambda app: calls.append(app)  # type: ignore[method-assign]
+            described = executor.perform({"action": "open", "app": "notepad"})
+            self.assertEqual(calls, ["notepad"])
+            self.assertIn("open(notepad)", described)
 
         def test_provider_factory(self):
             cfg = Config.from_env(provider="demo")
