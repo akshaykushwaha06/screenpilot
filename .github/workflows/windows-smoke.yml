@@ -1,0 +1,98 @@
+name: Windows smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install app and build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[app]" pyinstaller
+      - name: Run the existing self-test suite
+        run: python screenpilot.py selftest
+      - name: Build ScreenPilot.exe for the smoke test
+        run: pyinstaller --noconfirm --onefile --console --name ScreenPilot --add-data "icon.png;." app.py
+      - name: Launch ScreenPilot.exe for 30 seconds and capture output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stdoutPath = Join-Path $env:RUNNER_TEMP 'screenpilot-stdout.log'
+          $stderrPath = Join-Path $env:RUNNER_TEMP 'screenpilot-stderr.log'
+          $exePath = Join-Path $env:GITHUB_WORKSPACE 'dist\ScreenPilot.exe'
+          if (-not (Test-Path $exePath)) { throw 'ScreenPilot.exe was not built.' }
+
+          $env:QT_QPA_PLATFORM = 'windows'
+          $env:QT_DEBUG_PLUGINS = '1'
+          $startedAt = Get-Date
+          $process = Start-Process -FilePath $exePath -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+          $failure = $null
+          $deadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
+          while ([DateTimeOffset]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 250
+            $process.Refresh()
+            if ($process.HasExited) {
+              $failure = "ScreenPilot.exe exited early with code $($process.ExitCode)."
+              break
+            }
+            $crashReporters = Get-Process -Name 'WerFault', 'WerFaultSecure' -ErrorAction SilentlyContinue | Where-Object {
+              try { $_.StartTime -ge $startedAt } catch { $false }
+            }
+            if ($crashReporters) {
+              $failure = 'A Windows Error Reporting process appeared during startup.'
+              break
+            }
+          }
+          if (-not $failure) { Write-Host 'ScreenPilot.exe remained alive for 30 seconds on windows-latest.' }
+          $process.Refresh()
+          if (-not $process.HasExited) {
+            if ($process.CloseMainWindow()) {
+              if ($process.WaitForExit(5000)) {
+                Write-Host 'ScreenPilot.exe closed cleanly after the smoke test.'
+              } else {
+                Write-Host 'The app did not close on WM_CLOSE; terminating its process tree after the smoke test.'
+                taskkill /PID "$($process.Id)" /T /F
+                Wait-Process -Id $process.Id -ErrorAction SilentlyContinue
+              }
+            } else {
+              Write-Host 'No main window handle was available; terminating the process tree after the smoke test.'
+              taskkill /PID "$($process.Id)" /T /F
+              Wait-Process -Id $process.Id -ErrorAction SilentlyContinue
+            }
+          }
+
+          $stdoutText = if (Test-Path $stdoutPath) { Get-Content -Raw $stdoutPath } else { '' }
+          $stderrText = if (Test-Path $stderrPath) { Get-Content -Raw $stderrPath } else { '' }
+          Write-Host '--- captured stdout ---'
+          if ($stdoutText) { Write-Output $stdoutText }
+          Write-Host '--- captured stderr ---'
+          if ($stderrText) { Write-Output $stderrText }
+
+          if ($failure) { throw $failure }
+          $combinedOutput = "$stdoutText`n$stderrText"
+          $lowerOutput = $combinedOutput.ToLowerInvariant()
+          $failureMarkers = @(
+            'traceback (most recent call last)',
+            'could not load the qt platform plugin',
+            'could not find the qt platform plugin',
+            'this application failed to start because no qt platform plugin',
+            'fatal python error',
+            'unhandled exception'
+          )
+          foreach ($marker in $failureMarkers) {
+            if ($lowerOutput.Contains($marker)) { throw "Captured startup output contains: $marker" }
+          }
+          if (-not $stderrText.ToLowerInvariant().Contains('qwindows.dll')) {
+            throw 'The app stayed alive, but captured Qt diagnostics did not confirm loading qwindows.dll.'
+          }
+          Write-Host 'Windows Qt platform startup passed.'
