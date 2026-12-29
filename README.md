@@ -6,7 +6,7 @@
 
 One real session, no edits: the bar takes the task, the engine clicks and types in a real window, the same task in dry run changes nothing, and Stop ends a run mid-step.
 
-**Windows, no Python:** [download ScreenPilot.exe](https://github.com/akshaykushwaha06/screenpilot/releases/latest/download/ScreenPilot.exe) (about 51 MB, built by the release workflow on `windows-latest`). Pick a provider in Settings, or choose `demo` to watch it work with no key at all.
+**Windows, no Python:** [download ScreenPilot.exe](https://github.com/akshaykushwaha06/screenpilot/releases/latest/download/ScreenPilot.exe) (about 53 MB, built by the release workflow on `windows-latest`). Pick a provider in Settings, or choose `demo` to watch it work with no key at all.
 
 > **Before you run it: it looks at your screen.** With a remote vision provider configured (Gemini, OpenAI, or any OpenAI-compatible endpoint), the screenshot leaves your machine and reaches that provider before the approval gate is ever consulted. The gate decides whether an *action* runs; it is not a shield over your screen. The `demo` provider and `--dry-run` send nothing anywhere: no network call, no key, no screenshot leaving the machine.
 
