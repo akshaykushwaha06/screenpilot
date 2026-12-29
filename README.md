@@ -89,7 +89,7 @@ screenpilot doctor
 ```
 
 ```
-ScreenPilot 0.1.0
+ScreenPilot 0.1.2
   platform      : win32 (win)
   python        : 3.12.4
   modules       : PIL=ok, mss=ok, pyautogui=ok, keyboard=missing
@@ -126,7 +126,7 @@ screenpilot run "open settings and turn off wifi" --dry-run
 ```
 
 ```
-ScreenPilot 0.1.0 | provider=gemini | dry_run=True | max_steps=25
+ScreenPilot 0.1.2 | provider=gemini | dry_run=True | max_steps=25
 [1] would click(187, 150)
 [2] would type('ScreenPilot typed this with real clicks')
 [3] would click(158, 195)
@@ -145,6 +145,7 @@ The gate guards actions, not your screen. With a remote provider, the screenshot
 - **Readable log.** Every run writes JSONL to `.screenpilot/logs/run-<timestamp>.jsonl`: the task, every action, every rejection, and why it stopped.
 - **Stop, always.** Move the mouse to the top-left corner (pyautogui failsafe), press `ctrl+alt+q` or double-tap `Esc` (`pip install keyboard` enables both), press `Ctrl+C`, or create a file named `.screenpilot_stop` in the working directory.
 - **Loop guard.** The same action three times in a row ends the run instead of hammering your screen.
+- **A provider hiccup does not lose the run.** A `429`, a `5xx`, or a dropped connection is retried up to three times with backoff, and the provider's own `Retry-After` is honoured, so a rate limit halfway through a task does not throw away the steps already done. A bad request (any other `4xx`) is not retried: it would fail the same way and only make you wait.
 - **Coordinates are checked** against the screenshot before anything moves, and clamped to the real screen.
 - **No secrets in the prompt.** The system prompt tells the model never to type passwords or card numbers. It is a rule, not a guarantee, so still keep it away from your banking apps.
 - **No shell action.** There is no `exec` action to reach for.
@@ -206,7 +207,7 @@ Everything is in `screenpilot.py`: capture, actions, providers, safety, loop, CL
 screenpilot selftest
 ```
 
-35 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap, stop file, the WAV header, that a spoken task travels with the first request only, one test per risky class (send, delete, pay, submit, a secret-looking keystroke), that a plain click is not gated, that a dry run never asks, that approve, skip and stop are all honoured and logged, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
+43 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap (including that a real, non-dry run still reports "step limit reached" when it runs out of steps), stop file, the WAV header, that a spoken task travels with the first request only, one test per risky class (send, delete, pay, submit, a secret-looking keystroke), that a plain click is not gated, that a dry run never asks, that approve, skip and stop are all honoured and logged, that a 429 or a 5xx or a dropped connection is retried while a 400 is not, that the provider's `Retry-After` is honoured, that two runs in the same second never share one log file, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
 
 ## Why another agent
 

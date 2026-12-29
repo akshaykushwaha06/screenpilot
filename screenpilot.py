@@ -37,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-__version__ = "0.1.0"
+__version__ = "0.1.2"
 
 DEFAULT_MAX_STEPS = 25
 DEFAULT_MAX_IMAGE_WIDTH = 1280
@@ -289,7 +289,7 @@ def validate_action(action: Dict[str, Any], shot: Shot) -> Dict[str, Any]:
             y = float(action["y"])
         except (KeyError, TypeError, ValueError) as exc:
             raise ActionError(f"{kind} needs numeric x and y") from exc
-        if x < 0 or y < 0 or x > shot.model_size[0] or y > shot.model_size[1]:
+        if x < 0 or y < 0 or x >= shot.model_size[0] or y >= shot.model_size[1]:
             raise ActionError(f"{kind} coordinates ({x}, {y}) are outside the {shot.model_size[0]}x{shot.model_size[1]} screenshot")
         out["x"], out["y"] = shot.to_screen(x, y)
 
@@ -873,17 +873,57 @@ class Provider:
         raise NotImplementedError
 
 
-def _post_json(url: str, body: Dict[str, Any], headers: Dict[str, str], timeout: int = 90) -> Dict[str, Any]:
+# a provider hiccup should not throw away a run that is already halfway through a task
+TRANSIENT_STATUS = {408, 425, 429, 500, 502, 503, 504}
+MAX_RETRY_WAIT = 20.0
+PROVIDER_ATTEMPTS = 3
+
+
+def _retry_wait(attempt: int, retry_after: Optional[str] = None) -> float:
+    """Seconds to wait before the next try: the server's own hint, else exponential backoff."""
+    if retry_after:
+        try:
+            return max(0.0, min(MAX_RETRY_WAIT, float(retry_after)))
+        except ValueError:
+            pass
+    return min(MAX_RETRY_WAIT, 1.5 * (2 ** (attempt - 1)))
+
+
+def _post_json(
+    url: str,
+    body: Dict[str, Any],
+    headers: Dict[str, str],
+    timeout: int = 90,
+    attempts: int = PROVIDER_ATTEMPTS,
+    sleep: Any = time.sleep,
+) -> Dict[str, Any]:
+    """POST one JSON body and return the decoded reply, retrying transient failures.
+
+    A 429 or a 5xx from a provider is usually a rate limit or a hiccup, not a bad request,
+    and dropping the run there throws away every step already done. A bad request (any
+    other 4xx) is not retried: the same body would fail again and the user would wait for it.
+    """
     payload = json.dumps(body).encode("utf-8")
-    request = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:400]
-        raise RuntimeError(f"{exc.code} from {url}: {detail}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"could not reach {url}: {exc.reason}") from exc
+    last_error = "no attempt was made"
+    for attempt in range(1, max(1, attempts) + 1):
+        request = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:400]
+            last_error = f"{exc.code} from {url}: {detail}"
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
+            if exc.code not in TRANSIENT_STATUS or attempt >= attempts:
+                raise RuntimeError(last_error) from exc
+            sleep(_retry_wait(attempt, retry_after))
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            reason = getattr(exc, "reason", exc)
+            last_error = f"could not reach {url}: {reason}"
+            if attempt >= attempts:
+                raise RuntimeError(last_error) from exc
+            sleep(_retry_wait(attempt))
+    raise RuntimeError(last_error)
 
 
 class GeminiProvider(Provider):
@@ -1051,6 +1091,10 @@ class StepLogger:
         log_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         self.path = log_dir / f"run-{stamp}.jsonl"
+        suffix = 1
+        while self.path.exists():  # two runs inside one second still get their own file
+            suffix += 1
+            self.path = log_dir / f"run-{stamp}-{suffix}.jsonl"
         self._fh = self.path.open("a", encoding="utf-8")
         self.write(
             {
@@ -1174,12 +1218,12 @@ def run_task(
             break
 
         if not executor.dry_run:
-            risky, reason = classify_action(action)
+            risky, gate_reason = classify_action(action)
             if risky:
                 decision = "stop"
                 if approve is not None:
                     try:
-                        decision = approve(described, reason)
+                        decision = approve(described, gate_reason)
                     except Exception as exc:  # noqa: BLE001 - a broken prompt must not auto-approve
                         echo(f"[screenpilot] approval failed, stopping: {exc}")
                         decision = "stop"
@@ -1189,21 +1233,21 @@ def run_task(
                             "event": "approval",
                             "step": step,
                             "action": described,
-                            "reason": reason,
+                            "reason": gate_reason,
                             "decision": decision,
                             "time": now_iso(),
                         }
                     )
                 if decision == "stop":
-                    reason_text = f"risky action not approved: {described} ({reason})"
+                    reason_text = f"risky action not approved: {described} ({gate_reason})"
                     echo(f"[screenpilot] {reason_text}")
                     reason = reason_text
                     break
                 if decision == "skip":
                     echo(f"[{step}] skipped: {described} ({reason})")
-                    history.append(f"step {step}: skipped {described} because {reason}")
+                    history.append(f"step {step}: skipped {described} because {gate_reason}")
                     continue
-                echo(f"[{step}] approved: {described} ({reason})")
+                echo(f"[{step}] approved: {described} ({gate_reason})")
 
         try:
             outcome = executor.perform(action)
@@ -1737,6 +1781,121 @@ try:  # tests are part of the file on purpose: one file, and it can prove itself
             )
             self.assertIn("not approved", result.stopped_reason)
             self.assertEqual(result.steps, 0)
+
+        def test_step_limit_reason_survives_a_real_run(self):
+            class RecordingExecutor(Executor):
+                def __init__(self):
+                    super().__init__(dry_run=False)
+                    self.performed = []
+
+                def perform(self, action):
+                    self.performed.append(action["action"])
+                    return describe_action(action)
+
+            plan = [
+                {"action": "click", "x": 10, "y": 10, "label": "Note"},
+                {"action": "click", "x": 20, "y": 20, "label": "Note"},
+            ] * 10
+            result = run_task(
+                "cap",
+                DemoProvider(plan=plan),
+                RecordingExecutor(),
+                max_steps=4,
+                capture=FakeCapture(),
+                echo=lambda *_: None,
+            )
+            self.assertEqual(result.stopped_reason, "step limit reached")
+            self.assertEqual(result.steps, 4)
+
+        def test_step_logger_never_shares_a_file(self):
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as tmp:
+                first = StepLogger(Path(tmp), "one", True, "demo")
+                second = StepLogger(Path(tmp), "two", True, "demo")
+                first.close()
+                second.close()
+                self.assertNotEqual(first.path, second.path)
+                self.assertTrue(first.path.exists())
+                self.assertTrue(second.path.exists())
+
+        def test_click_on_the_far_edge_is_rejected(self):
+            shot = FakeCapture().shot
+            with self.assertRaises(ActionError):
+                validate_action({"action": "click", "x": shot.model_size[0], "y": 10}, shot)
+            with self.assertRaises(ActionError):
+                validate_action({"action": "click", "x": 10, "y": shot.model_size[1]}, shot)
+
+        def test_transient_provider_errors_are_retried(self):
+            calls = []
+            waits = []
+
+            def flaky(url, **kwargs):
+                calls.append(url)
+                if len(calls) < 3:
+                    raise urllib.error.HTTPError(url, 503, "Service Unavailable", {}, io.BytesIO(b"busy"))
+                return io.BytesIO(b'{"ok": true}')
+
+            with mock.patch("urllib.request.urlopen", flaky):
+                data = _post_json("https://example.test/v1", {"a": 1}, {}, sleep=waits.append)
+            self.assertEqual(data, {"ok": True})
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(len(waits), 2)
+
+        def test_a_bad_request_is_not_retried(self):
+            calls = []
+
+            def reject(url, **kwargs):
+                calls.append(url)
+                raise urllib.error.HTTPError(url, 400, "Bad Request", {}, io.BytesIO(b"nope"))
+
+            with mock.patch("urllib.request.urlopen", reject):
+                with self.assertRaises(RuntimeError):
+                    _post_json("https://example.test/v1", {}, {}, sleep=lambda _s: None)
+            self.assertEqual(len(calls), 1)
+
+        def test_a_rate_limit_gives_up_after_the_last_attempt(self):
+            calls = []
+
+            def limited(url, **kwargs):
+                calls.append(url)
+                raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, io.BytesIO(b"slow down"))
+
+            with mock.patch("urllib.request.urlopen", limited):
+                with self.assertRaises(RuntimeError):
+                    _post_json("https://example.test/v1", {}, {}, attempts=3, sleep=lambda _s: None)
+            self.assertEqual(len(calls), 3)
+
+        def test_retry_after_header_is_honoured(self):
+            import email.message
+
+            headers = email.message.Message()
+            headers["Retry-After"] = "7"
+            waits = []
+            state = {"calls": 0}
+
+            def limited_once(url, **kwargs):
+                state["calls"] += 1
+                if state["calls"] == 1:
+                    raise urllib.error.HTTPError(url, 429, "Too Many Requests", headers, io.BytesIO(b"slow"))
+                return io.BytesIO(b'{"ok": true}')
+
+            with mock.patch("urllib.request.urlopen", limited_once):
+                _post_json("https://example.test/v1", {}, {}, sleep=waits.append)
+            self.assertEqual(waits, [7.0])
+
+        def test_network_errors_are_retried_then_reported(self):
+            calls = []
+
+            def offline(url, **kwargs):
+                calls.append(url)
+                raise urllib.error.URLError("connection refused")
+
+            with mock.patch("urllib.request.urlopen", offline):
+                with self.assertRaises(RuntimeError) as caught:
+                    _post_json("https://example.test/v1", {}, {}, sleep=lambda _s: None)
+            self.assertEqual(len(calls), 3)
+            self.assertIn("could not reach", str(caught.exception))
 
         def test_open_action_reaches_the_opener(self):
             calls = []
