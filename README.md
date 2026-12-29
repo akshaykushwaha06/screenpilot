@@ -56,6 +56,8 @@ python screenpilot.py run "close the popup and save the file"
 
 Actions it can take: `click`, `double_click`, `right_click`, `type`, `press`, `hotkey`, `scroll`, `open`, `wait`, `done`. Nothing else. It cannot run shell commands, delete files, or install anything.
 
+Typing is not limited to Latin text. On Windows, anything the keyboard map does not have, Hindi or Tamil or an accented name, is typed through the OS's own `SendInput`, so `screenpilot run "notepad kholo aur likho नमस्ते"` puts the Devanagari on screen instead of silently dropping it. pyautogui's own `typewrite` walks a fixed key map and drops every character outside it, which is how this used to fail without an error. On Linux the same text goes through `xdotool`; on any other platform ScreenPilot stops and says it cannot, rather than reporting a task it did not finish.
+
 ## Install
 
 **The easy way:** download [ScreenPilot.exe](https://github.com/akshaykushwaha06/screenpilot/releases/latest/download/ScreenPilot.exe) and run it. No Python, no terminal.
@@ -89,7 +91,7 @@ screenpilot doctor
 ```
 
 ```
-ScreenPilot 0.1.2
+ScreenPilot 0.1.3
   platform      : win32 (win)
   python        : 3.12.4
   modules       : PIL=ok, mss=ok, pyautogui=ok, keyboard=missing
@@ -126,7 +128,7 @@ screenpilot run "open settings and turn off wifi" --dry-run
 ```
 
 ```
-ScreenPilot 0.1.2 | provider=gemini | dry_run=True | max_steps=25
+ScreenPilot 0.1.3 | provider=gemini | dry_run=True | max_steps=25
 [1] would click(187, 150)
 [2] would type('ScreenPilot typed this with real clicks')
 [3] would click(158, 195)
@@ -157,6 +159,7 @@ What it does not have yet: per-app window capture and any kind of sandbox. Run i
 These are the things I could not verify myself, written down so you can weigh them before you run it.
 
 - **Not yet run on a real Windows desktop.** The executable is built and its tests pass on GitHub's `windows-latest` runners, but no one has launched it on an actual Windows machine. If it fails to start for you, that is a bug, not you: open an issue and it gets fixed.
+- **The non-ASCII typing path is untested on a real Windows desktop.** `SendInput` is the OS's own mechanism and its event layout is unit-tested here, but nobody has run Hindi typing on Windows yet. Treat it as built, not proven.
 - **Live microphone input is untested.** The push-to-talk request shape is tested with recorded audio and the audio part is verified arriving with the screenshot, but there is no microphone in the machine this was built on. The Talk button disables itself when it finds no input device.
 - **Unsigned, and a test build.** The executable has no code signature, so Windows SmartScreen will warn about it, and nobody has run it on a real Windows desktop yet. Treat it as a test build rather than something to install on a machine you care about: the safer first run is a throwaway Windows test VM with no personal accounts, no API keys and no saved logins, using the `demo` provider or a dry run. Signing needs a paid certificate and this project has no budget.
 - **Screenshots leave the machine when you use a remote provider.** That happens before the approval gate is consulted. See the warning at the top; `demo` and `--dry-run` send nothing.
@@ -207,7 +210,7 @@ Everything is in `screenpilot.py`: capture, actions, providers, safety, loop, CL
 screenpilot selftest
 ```
 
-43 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap (including that a real, non-dry run still reports "step limit reached" when it runs out of steps), stop file, the WAV header, that a spoken task travels with the first request only, one test per risky class (send, delete, pay, submit, a secret-looking keystroke), that a plain click is not gated, that a dry run never asks, that approve, skip and stop are all honoured and logged, that a 429 or a 5xx or a dropped connection is retried while a 400 is not, that the provider's `Retry-After` is honoured, that two runs in the same second never share one log file, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
+52 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap (including that a real, non-dry run still reports "step limit reached" when it runs out of steps), stop file, the WAV header, that a spoken task travels with the first request only, one test per risky class (send, delete, pay, submit, a secret-looking keystroke), that a plain click is not gated, that a dry run never asks, that approve, skip and stop are all honoured and logged, that a 429 or a 5xx or a dropped connection is retried while a 400 is not, that the provider's `Retry-After` is honoured, that two runs in the same second never share one log file, that Hindi text turns into the right `SendInput` events (with a real Enter for a newline and a surrogate pair for an emoji), that the Windows input layout is the Windows one, that Latin text still takes the fast key map, and that a platform with no Unicode path refuses instead of dropping the text, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
 
 ## Why another agent
 

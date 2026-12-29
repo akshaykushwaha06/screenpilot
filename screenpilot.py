@@ -37,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 DEFAULT_MAX_STEPS = 25
 DEFAULT_MAX_IMAGE_WIDTH = 1280
@@ -368,6 +368,114 @@ def describe_action(action: Dict[str, Any]) -> str:
     return kind
 
 
+# --------------------------------------------------------------------------------------
+# typing text the key map does not have
+# --------------------------------------------------------------------------------------
+
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+VK_RETURN = 0x0D
+VK_TAB = 0x09
+
+
+def is_ascii_text(text: str) -> bool:
+    """True when pyautogui's own key map can type every character of this text.
+
+    pyautogui.typewrite walks a fixed map of keyboard keys. A Devanagari character, an
+    accented letter or an emoji is not in that map, and the character is dropped instead
+    of raising: the run looks finished and the text is quietly missing.
+    """
+    return all(ord(char) < 128 for char in text)
+
+
+def key_events_for_text(text: str) -> List[Dict[str, int]]:
+    """Turn text into the events SendInput needs: characters, plus real Enter and Tab keys.
+
+    A newline sent as a unicode character is not the same thing as pressing Enter, and
+    many Windows controls ignore it, so those two characters go out as virtual keys.
+    """
+    events: List[Dict[str, int]] = []
+    for char in text:
+        if char == "\n":
+            events.append({"type": "vk", "vk": VK_RETURN})
+        elif char == "\t":
+            events.append({"type": "vk", "vk": VK_TAB})
+        else:
+            code = ord(char)
+            if code > 0xFFFF:  # outside the BMP: UTF-16 needs a surrogate pair
+                code -= 0x10000
+                events.append({"type": "unicode", "unit": 0xD800 + (code >> 10)})
+                events.append({"type": "unicode", "unit": 0xDC00 + (code & 0x3FF)})
+            else:
+                events.append({"type": "unicode", "unit": code})
+    return events
+
+
+def _windows_input_structs():
+    """The INPUT / KEYBDINPUT ctypes layout SendInput expects.
+
+    The fields are fixed-width ctypes types rather than ctypes.wintypes ones, because
+    wintypes.LONG and wintypes.DWORD are 8 bytes on a 64-bit Linux host and 4 on Windows:
+    with the same types everywhere the layout is the Windows one on every machine, and it
+    can be checked without a Windows box.
+    """
+    import ctypes
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", ctypes.c_uint16),
+            ("wScan", ctypes.c_uint16),
+            ("dwFlags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("dwExtraInfo", ctypes.c_void_p),
+        ]
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", ctypes.c_int32),
+            ("dy", ctypes.c_int32),
+            ("mouseData", ctypes.c_uint32),
+            ("dwFlags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("dwExtraInfo", ctypes.c_void_p),
+        ]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [("uMsg", ctypes.c_uint32), ("wParamL", ctypes.c_uint16), ("wParamH", ctypes.c_uint16)]
+
+    class INPUTUNION(ctypes.Union):
+        _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_uint32), ("union", INPUTUNION)]
+
+    return ctypes, INPUT, KEYBDINPUT, INPUTUNION
+
+
+def send_unicode_windows(text: str, per_char_pause: float = 0.01) -> None:
+    """Type any text on Windows through SendInput, which is how the OS enters characters itself.
+
+    No key map, no clipboard, no extra dependency: the character code goes straight to the
+    focused control, so Hindi, Tamil, accented Latin and emoji all arrive as typed text.
+    """
+    ctypes, INPUT, KEYBDINPUT, INPUTUNION = _windows_input_structs()
+    user32 = ctypes.windll.user32
+    for event in key_events_for_text(text):
+        if event["type"] == "vk":
+            pairs = [(event["vk"], 0, 0)]
+        else:
+            pairs = [(0, event["unit"], KEYEVENTF_UNICODE)]
+        for vk, scan, flags in pairs:
+            for phase in (flags, flags | KEYEVENTF_KEYUP):
+                payload = INPUTUNION()
+                payload.ki = KEYBDINPUT(vk, scan, phase, 0, None)
+                record = INPUT(type=INPUT_KEYBOARD, union=payload)
+                user32.SendInput(1, ctypes.byref(record), ctypes.sizeof(INPUT))
+        if per_char_pause:
+            time.sleep(per_char_pause)
+
+
 class PyAutoGUIBackend:
     """The default backend: real OS-level input on Windows, macOS and X11."""
 
@@ -392,7 +500,25 @@ class PyAutoGUIBackend:
         self._gui.click(x, y, button="right")
 
     def type_text(self, text: str) -> None:
-        self._gui.typewrite(text, interval=0.02)
+        if is_ascii_text(text):
+            self._gui.typewrite(text, interval=0.02)
+            return
+        self._type_unicode(text)
+
+    def _type_unicode(self, text: str) -> None:
+        """Type text the key map does not cover, or refuse out loud instead of dropping it."""
+        platform = _platform_key()
+        if platform == "win":
+            send_unicode_windows(text)
+            return
+        if platform == "linux" and shutil.which("xdotool"):
+            # xdotool type sends keysyms, so UTF-8 text survives the trip
+            subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "20", text], check=True, capture_output=True)
+            return
+        raise RuntimeError(
+            "this platform has no way to type non-ASCII text: pyautogui's key map would drop it. "
+            "On Windows ScreenPilot types it through SendInput; on Linux install xdotool."
+        )
 
     def press(self, key: str) -> None:
         self._gui.press(key)
@@ -1511,6 +1637,77 @@ try:  # tests are part of the file on purpose: one file, and it can prove itself
             self.assertEqual(executor.perform({"action": "click", "x": 5, "y": 6}), "click(5, 6)")
             self.assertEqual(executor.perform({"action": "type", "text": "hi"}), "type('hi')")
             self.assertIsNone(executor._gui)
+
+        def test_ascii_text_is_recognised(self):
+            self.assertTrue(is_ascii_text("hello world\n"))
+            self.assertFalse(is_ascii_text("\u0928\u092e\u0938\u094d\u0924\u0947"))  # namaste
+            self.assertFalse(is_ascii_text("caf\u00e9"))
+
+        def test_hindi_text_becomes_unicode_events(self):
+            events = key_events_for_text("\u0928\u092e")
+            self.assertEqual([event["type"] for event in events], ["unicode", "unicode"])
+            self.assertEqual([event["unit"] for event in events], [0x928, 0x92E])
+
+        def test_newline_and_tab_go_out_as_virtual_keys(self):
+            events = key_events_for_text("\u0928\n\t")
+            self.assertEqual(events[1], {"type": "vk", "vk": VK_RETURN})
+            self.assertEqual(events[2], {"type": "vk", "vk": VK_TAB})
+
+        def test_astral_characters_become_a_surrogate_pair(self):
+            events = key_events_for_text("\U0001F600")
+            self.assertEqual([event["unit"] for event in events], [0xD83D, 0xDE00])
+
+        def test_windows_input_layout_matches_windows(self):
+            import ctypes
+
+            _ctypes, INPUT, KEYBDINPUT, INPUTUNION = _windows_input_structs()
+            expected = 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
+            self.assertEqual(ctypes.sizeof(INPUT), expected)
+            self.assertEqual(INPUT.union.offset, 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 4)
+            self.assertLessEqual(ctypes.sizeof(KEYBDINPUT), ctypes.sizeof(INPUTUNION))
+
+        def test_hindi_text_goes_through_sendinput_on_windows(self):
+            typed = []
+            backend = object.__new__(PyAutoGUIBackend)
+            backend._gui = mock.Mock()
+            with mock.patch.object(sys.modules[__name__], "send_unicode_windows", lambda text: typed.append(text)), \
+                 mock.patch.object(sys.modules[__name__], "_platform_key", lambda: "win"):
+                backend.type_text("\u0928\u092e\u0938\u094d\u0924\u0947")
+            self.assertEqual(typed, ["\u0928\u092e\u0938\u094d\u0924\u0947"])
+            backend._gui.typewrite.assert_not_called()
+
+        def test_ascii_text_still_uses_the_key_map(self):
+            backend = object.__new__(PyAutoGUIBackend)
+            backend._gui = mock.Mock()
+            backend.type_text("hello")
+            backend._gui.typewrite.assert_called_once()
+            self.assertEqual(backend._gui.typewrite.call_args[0][0], "hello")
+
+        def test_a_platform_without_a_unicode_path_refuses(self):
+            backend = object.__new__(PyAutoGUIBackend)
+            backend._gui = mock.Mock()
+            with mock.patch.object(sys.modules[__name__], "_platform_key", lambda: "darwin"):
+                with self.assertRaises(RuntimeError):
+                    backend.type_text("\u0928\u092e")
+            backend._gui.typewrite.assert_not_called()
+
+        def test_a_failed_action_ends_the_run_with_a_reason(self):
+            class BrokenExecutor(Executor):
+                def __init__(self):
+                    super().__init__(dry_run=False)
+
+                def perform(self, action):
+                    raise RuntimeError("no way to type non-ASCII text")
+
+            result = run_task(
+                "hindi",
+                DemoProvider(plan=[{"action": "type", "text": "\u0928\u092e\u0938\u094d\u0924\u0947"}]),
+                BrokenExecutor(),
+                max_steps=2,
+                capture=FakeCapture(),
+                echo=lambda *_: None,
+            )
+            self.assertIn("action failed", result.stopped_reason)
 
         def test_demo_run_completes_and_writes_a_log(self):
             import tempfile
