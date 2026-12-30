@@ -37,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 
 DEFAULT_MAX_STEPS = 25
 DEFAULT_MAX_IMAGE_WIDTH = 1280
@@ -73,6 +73,7 @@ class Config:
     dry_run: bool = False
     max_image_width: int = DEFAULT_MAX_IMAGE_WIDTH
     log_dir: Path = Path(".screenpilot/logs")
+    window: str = ""
 
     @classmethod
     def from_env(cls, **overrides: Any) -> "Config":
@@ -81,6 +82,7 @@ class Config:
             model=os.environ.get("SCREENPILOT_MODEL", ""),
             max_steps=int(os.environ.get("SCREENPILOT_MAX_STEPS", DEFAULT_MAX_STEPS)),
             log_dir=Path(os.environ.get("SCREENPILOT_LOG_DIR", ".screenpilot/logs")),
+            window=os.environ.get("SCREENPILOT_WINDOW", ""),
         )
         for key, value in overrides.items():
             if value is not None:
@@ -112,22 +114,36 @@ def enable_dpi_awareness() -> None:
 
 @dataclass
 class Shot:
-    """A screenshot plus the mapping between what the model sees and real screen pixels."""
+    """A screenshot plus the mapping between what the model sees and real screen pixels.
+
+    `origin` is where the captured region starts on screen: (0, 0) for a whole-screen
+    capture, and the window's top-left corner for a window capture, so the coordinates
+    the model gives inside the picture land on the right pixel of the real screen.
+    `label` names the window when only one is shown, and is empty for the whole screen.
+    """
 
     image: Any  # PIL.Image, full resolution
     model_image: Any  # PIL.Image, resized for the model
     screen_size: Tuple[int, int]
     model_size: Tuple[int, int]
+    origin: Tuple[int, int] = (0, 0)
+    label: str = ""
+
+    @property
+    def region_size(self) -> Tuple[int, int]:
+        return (self.image.size[0], self.image.size[1])
 
     @property
     def scale(self) -> float:
-        return self.screen_size[0] / float(self.model_size[0])
+        return self.region_size[0] / float(self.model_size[0])
 
     def to_screen(self, x: float, y: float) -> Tuple[int, int]:
-        return (
-            max(0, min(self.screen_size[0] - 1, int(round(x * self.scale)))),
-            max(0, min(self.screen_size[1] - 1, int(round(y * self.scale)))),
-        )
+        sx = int(round(x * self.scale)) + self.origin[0]
+        sy = int(round(y * self.scale)) + self.origin[1]
+        if self.screen_size[0] > 0 and self.screen_size[1] > 0:
+            sx = max(0, min(self.screen_size[0] - 1, sx))
+            sy = max(0, min(self.screen_size[1] - 1, sy))
+        return (sx, sy)
 
     def png_bytes(self) -> bytes:
         buf = io.BytesIO()
@@ -160,6 +176,30 @@ def _grab_with_scrot():
     return Image.open(tmp).convert("RGB")
 
 
+def shot_from_image(
+    image: Any,
+    max_image_width: int = DEFAULT_MAX_IMAGE_WIDTH,
+    screen_size: Optional[Tuple[int, int]] = None,
+    origin: Tuple[int, int] = (0, 0),
+    label: str = "",
+) -> Shot:
+    """Build a Shot: the picture the model sees, where it came from, and what it is called."""
+    screen_size = screen_size or (image.size[0], image.size[1])
+    if image.size[0] > max_image_width:
+        height = max(1, int(round(image.size[1] * (max_image_width / float(image.size[0])))))
+        model_image = image.resize((max_image_width, height))
+    else:
+        model_image = image.copy()
+    return Shot(
+        image=image,
+        model_image=model_image,
+        screen_size=screen_size,
+        model_size=(model_image.size[0], model_image.size[1]),
+        origin=(int(origin[0]), int(origin[1])),
+        label=label,
+    )
+
+
 def capture_screen(max_image_width: int = DEFAULT_MAX_IMAGE_WIDTH) -> Shot:
     """Capture the primary screen and prepare the resized copy the model will see."""
     enable_dpi_awareness()
@@ -176,14 +216,214 @@ def capture_screen(max_image_width: int = DEFAULT_MAX_IMAGE_WIDTH) -> Shot:
             "could not capture the screen. Install one backend with "
             "`pip install mss pillow`. Tried: " + "; ".join(errors)
         )
+    return shot_from_image(image, max_image_width, screen_size=(image.size[0], image.size[1]))
 
-    screen_size = image.size
-    if screen_size[0] > max_image_width:
-        height = int(round(screen_size[1] * (max_image_width / float(screen_size[0]))))
-        model_image = image.resize((max_image_width, height))
-    else:
-        model_image = image.copy()
-    return Shot(image=image, model_image=model_image, screen_size=screen_size, model_size=model_image.size)
+
+# --------------------------------------------------------------------------------------
+# one window instead of the whole screen
+# --------------------------------------------------------------------------------------
+
+
+def window_title_matches(title: str, wanted: str) -> bool:
+    """True when a window title contains what the user asked for, ignoring case and spaces."""
+    title = (title or "").strip().lower()
+    wanted = (wanted or "").strip().lower()
+    if not wanted:
+        return False
+    return wanted in title
+
+
+def _screen_size() -> Optional[Tuple[int, int]]:
+    """The full screen in pixels, used to clamp clicks so they never leave the display."""
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            width, height = int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
+            if width > 0 and height > 0:
+                return (width, height)
+        except Exception:  # noqa: BLE001 - fall through to the generic path
+            pass
+    if sys.platform.startswith("linux") and shutil.which("xdotool"):
+        try:
+            out = subprocess.run(
+                ["xdotool", "getdisplaygeometry"], check=True, capture_output=True, text=True
+            ).stdout.split()
+            if len(out) == 2:
+                return (int(out[0]), int(out[1]))
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        from PIL import ImageGrab
+
+        return ImageGrab.grab().size
+    except Exception:  # noqa: BLE001 - the caller falls back to the window box
+        return None
+
+
+def find_window_windows(wanted: str) -> Optional[Dict[str, Any]]:
+    """Find a visible, unminimised top-level window whose title contains `wanted`."""
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    found: List[Dict[str, Any]] = []
+
+    class RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", ctypes.c_int32),
+            ("top", ctypes.c_int32),
+            ("right", ctypes.c_int32),
+            ("bottom", ctypes.c_int32),
+        ]
+
+    def callback(hwnd, _param):
+        if found or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buffer, length + 1)
+        if not window_title_matches(buffer.value, wanted):
+            return True
+        rect = RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return True
+        width, height = rect.right - rect.left, rect.bottom - rect.top
+        if width <= 0 or height <= 0:
+            return True
+        found.append(
+            {
+                "title": buffer.value,
+                "rect": (int(rect.left), int(rect.top), int(width), int(height)),
+                "handle": int(hwnd),
+            }
+        )
+        return True
+
+    prototype = getattr(ctypes, "WINFUNCTYPE", None) or ctypes.CFUNCTYPE
+    user32.EnumWindows(prototype(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(callback), 0)
+    return found[0] if found else None
+
+
+def find_window_x11(wanted: str) -> Optional[Dict[str, Any]]:
+    """Find an X11 window by title with xdotool, and read its geometry in screen pixels."""
+    if not shutil.which("xdotool"):
+        return None
+    try:
+        ids = subprocess.run(
+            ["xdotool", "search", "--onlyvisible", "--name", wanted],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.split()
+    except Exception:  # noqa: BLE001 - xdotool exits non-zero when nothing matches
+        return None
+    for wid in ids:
+        try:
+            name = subprocess.run(
+                ["xdotool", "getwindowname", wid], check=True, capture_output=True, text=True
+            ).stdout.strip()
+            geo = subprocess.run(
+                ["xdotool", "getwindowgeometry", "--shell", wid], check=True, capture_output=True, text=True
+            ).stdout
+        except Exception:  # noqa: BLE001
+            continue
+        if not window_title_matches(name, wanted):
+            continue
+        values = dict(line.split("=", 1) for line in geo.splitlines() if "=" in line)
+        try:
+            x, y = int(values["X"]), int(values["Y"])
+            width, height = int(values["WIDTH"]), int(values["HEIGHT"])
+        except (KeyError, ValueError):
+            continue
+        if width <= 0 or height <= 0:
+            continue
+        return {"title": name, "rect": (x, y, width, height), "handle": wid}
+    return None
+
+
+def find_window(wanted: str) -> Optional[Dict[str, Any]]:
+    """Locate a window by part of its title on the platform this is running on."""
+    if not (wanted or "").strip():
+        return None
+    if sys.platform.startswith("win"):
+        return find_window_windows(wanted)
+    if sys.platform.startswith("linux"):
+        return find_window_x11(wanted)
+    return None
+
+
+def _grab_region_mss(rect: Tuple[int, int, int, int]):
+    import mss  # type: ignore
+    from PIL import Image
+
+    left, top, width, height = rect
+    factory = getattr(mss, "MSS", None) or mss.mss
+    with factory() as sct:
+        raw = sct.grab({"left": left, "top": top, "width": width, "height": height})
+        return Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+
+
+def _grab_region_pil(rect: Tuple[int, int, int, int]):
+    from PIL import ImageGrab
+
+    left, top, width, height = rect
+    return ImageGrab.grab(bbox=(left, top, left + width, top + height))
+
+
+def _grab_region_scrot(rect: Tuple[int, int, int, int]):
+    from PIL import Image
+
+    left, top, width, height = rect
+    tmp = Path(os.environ.get("TMPDIR", "/tmp")) / "screenpilot-window.png"
+    subprocess.run(
+        ["scrot", "-a", f"{left},{top},{width},{height}", "-o", str(tmp)], check=True, capture_output=True
+    )
+    return Image.open(tmp).convert("RGB")
+
+
+def capture_window(wanted: str, max_image_width: int = DEFAULT_MAX_IMAGE_WIDTH) -> Shot:
+    """Capture one window, so the model sees that app and nothing else around it.
+
+    The screenshot is the window's box on screen, and the coordinates the model gives are
+    inside that box: Shot.origin puts them back on the real screen before anything moves.
+    It is the screen pixels of that box, so a window covering another shows what is
+    actually on screen there, and a window that is fully hidden shows the window above it.
+    """
+    enable_dpi_awareness()
+    found = find_window(wanted)
+    if not found:
+        raise RuntimeError(
+            f'no visible window matching "{wanted}". Open that app first, bring it out of the '
+            "taskbar, or run without --window to use the whole screen."
+        )
+    rect = found["rect"]
+    errors: List[str] = []
+    image = None
+    for grab in (_grab_region_mss, _grab_region_pil, _grab_region_scrot):
+        try:
+            image = grab(rect)
+            break
+        except Exception as exc:  # noqa: BLE001 - try the next backend
+            errors.append(f"{grab.__name__}: {exc}")
+    if image is None:
+        raise RuntimeError(
+            f'could not capture the window "{found["title"]}". Install one backend with '
+            "`pip install mss pillow`. Tried: " + "; ".join(errors)
+        )
+    screen = _screen_size() or (
+        max(image.size[0], rect[0] + rect[2]),
+        max(image.size[1], rect[1] + rect[3]),
+    )
+    return shot_from_image(
+        image,
+        max_image_width,
+        screen_size=screen,
+        origin=(rect[0], rect[1]),
+        label=found["title"],
+    )
 
 
 # --------------------------------------------------------------------------------------
@@ -897,12 +1137,19 @@ Task: {task}"""
 
 
 def build_prompt(task: str, shot: Shot) -> str:
-    return SYSTEM_PROMPT.format(
+    prompt = SYSTEM_PROMPT.format(
         platform=_platform_key(),
         width=shot.model_size[0],
         height=shot.model_size[1],
         task=task,
     )
+    if shot.label:
+        prompt += (
+            f'\n\nOnly one window is visible to you: "{shot.label}". '
+            "Its coordinates start at the window's own top-left corner, and anything "
+            "outside that window is not shown, so do not try to reach it."
+        )
+    return prompt
 
 
 def history_text(history: List[str]) -> str:
@@ -1441,6 +1688,13 @@ def doctor(echo=print) -> int:
         echo(f"  screen        : {shot.screen_size[0]}x{shot.screen_size[1]}, model sees {shot.model_size[0]}x{shot.model_size[1]} (scale {shot.scale:.2f})")
     except Exception as exc:  # noqa: BLE001
         echo(f"  screen        : capture failed ({exc})")
+    wanted = os.environ.get("SCREENPILOT_WINDOW", "")
+    if wanted:
+        found = find_window(wanted)
+        if found:
+            echo(f'  window        : "{found["title"]}" at {found["rect"][0]},{found["rect"][1]} {found["rect"][2]}x{found["rect"][3]}')
+        else:
+            echo(f'  window        : no visible window matching "{wanted}" right now')
     echo(f"  stop hotkey   : {'ready (ctrl+alt+q, double Esc)' if StopController().hotkey_ready else 'keyboard module missing, use the top-left corner or Ctrl+C'}")
     return 0
 
@@ -1466,6 +1720,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--model", default=None, help="model id for the chosen provider")
     run.add_argument("--plan", default="", help="JSON plan file for the demo provider")
     run.add_argument("--log-dir", default=None, help="where to write the per-run JSONL log")
+    run.add_argument(
+        "--window",
+        default=None,
+        help='only look at the window whose title contains this text, e.g. "Notepad": '
+        "the model never sees the rest of your screen",
+    )
     run.add_argument(
         "--yes",
         action="store_true",
@@ -1517,6 +1777,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         max_steps=args.max_steps,
         dry_run=args.dry_run or None,
         log_dir=Path(args.log_dir) if args.log_dir else None,
+        window=args.window,
     )
     if args.dry_run:
         cfg.dry_run = True
@@ -1531,6 +1792,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     logger = StepLogger(cfg.log_dir, args.task, cfg.dry_run, provider.name)
     print(f"ScreenPilot {__version__} | provider={provider.name} | dry_run={cfg.dry_run} | max_steps={cfg.max_steps}")
     print(f"task: {args.task}")
+    capture = None
+    if cfg.window:
+        print(f"window: only the window matching {cfg.window!r} will be captured")
+        capture = lambda: capture_window(cfg.window, cfg.max_image_width)  # noqa: E731
     print(f"log : {logger.path}")
     if cfg.dry_run:
         print("dry run: nothing will be clicked or typed. The screen will not change, so the model may repeat itself.")
@@ -1540,6 +1805,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         executor,
         max_steps=cfg.max_steps,
         logger=logger,
+        capture=capture,
         approve=None if args.yes else ask_approval,
     )
     logger.close()
@@ -1637,6 +1903,88 @@ try:  # tests are part of the file on purpose: one file, and it can prove itself
             self.assertEqual(executor.perform({"action": "click", "x": 5, "y": 6}), "click(5, 6)")
             self.assertEqual(executor.perform({"action": "type", "text": "hi"}), "type('hi')")
             self.assertIsNone(executor._gui)
+
+        def test_window_title_matches(self):
+            self.assertTrue(window_title_matches("Untitled - Notepad", "notepad"))
+            self.assertTrue(window_title_matches("  Calculator  ", "CALC"))
+            self.assertFalse(window_title_matches("Google Chrome", "notepad"))
+            self.assertFalse(window_title_matches("Notepad", ""))
+            self.assertFalse(window_title_matches("", "notepad"))
+
+        def test_window_shot_offsets_clicks_into_the_window(self):
+            from PIL import Image
+
+            shot = shot_from_image(
+                Image.new("RGB", (1280, 720), "white"),
+                640,
+                screen_size=(1920, 1080),
+                origin=(300, 200),
+                label="Untitled - Notepad",
+            )
+            self.assertEqual(shot.scale, 2.0)
+            self.assertEqual(shot.to_screen(0, 0), (300, 200))
+            self.assertEqual(shot.to_screen(10, 10), (320, 220))
+            self.assertEqual(shot.to_screen(320, 180), (940, 560))
+            action = validate_action({"action": "click", "x": 10, "y": 10}, shot)
+            self.assertEqual((action["x"], action["y"]), (320, 220))
+
+        def test_window_capture_clamps_to_the_screen(self):
+            from PIL import Image
+
+            shot = shot_from_image(
+                Image.new("RGB", (400, 300), "white"),
+                400,
+                screen_size=(1000, 800),
+                origin=(900, 700),
+            )
+            self.assertEqual(shot.to_screen(399, 299), (999, 799))  # clamped, never outside
+
+        def test_shot_from_image_resizes_the_way_the_screen_path_does(self):
+            from PIL import Image
+
+            shot = shot_from_image(Image.new("RGB", (1920, 1080), "white"), 1280)
+            self.assertEqual(shot.model_size, (1280, 720))
+            self.assertEqual(shot.origin, (0, 0))
+            self.assertEqual(shot.label, "")
+            small = shot_from_image(Image.new("RGB", (800, 600), "white"), 1280)
+            self.assertEqual(small.model_size, (800, 600))
+
+        def test_capture_window_explains_a_missing_window(self):
+            with mock.patch.object(sys.modules[__name__], "find_window", lambda wanted: None):
+                with self.assertRaises(RuntimeError) as caught:
+                    capture_window("Notepad")
+            self.assertIn("no visible window", str(caught.exception))
+            self.assertIn("Notepad", str(caught.exception))
+
+        def test_capture_window_uses_the_window_box(self):
+            from PIL import Image
+
+            box = {"title": "Untitled - Notepad", "rect": (100, 50, 800, 600), "handle": 1}
+            with mock.patch.object(sys.modules[__name__], "find_window", lambda wanted: box), \
+                 mock.patch.object(sys.modules[__name__], "_grab_region_mss", lambda rect: Image.new("RGB", (rect[2], rect[3]), "white")), \
+                 mock.patch.object(sys.modules[__name__], "_screen_size", lambda: (1920, 1080)):
+                shot = capture_window("notepad")
+            self.assertEqual(shot.origin, (100, 50))
+            self.assertEqual(shot.model_size, (800, 600))
+            self.assertEqual(shot.screen_size, (1920, 1080))
+            self.assertEqual(shot.label, "Untitled - Notepad")
+            self.assertEqual(shot.to_screen(400, 300), (500, 350))
+
+        def test_cli_and_config_carry_the_window(self):
+            args = build_parser().parse_args(["run", "type hello", "--window", "Notepad"])
+            self.assertEqual(args.window, "Notepad")
+            cfg = Config.from_env(window=args.window)
+            self.assertEqual(cfg.window, "Notepad")
+            self.assertEqual(Config.from_env().window, os.environ.get("SCREENPILOT_WINDOW", ""))
+
+        def test_prompt_names_the_single_window(self):
+            from PIL import Image
+
+            plain = shot_from_image(Image.new("RGB", (1280, 720), "white"))
+            window = shot_from_image(Image.new("RGB", (1280, 720), "white"), origin=(10, 10), label="Notepad")
+            self.assertNotIn("Only one window", build_prompt("do it", plain))
+            self.assertIn("Only one window", build_prompt("do it", window))
+            self.assertIn("Notepad", build_prompt("do it", window))
 
         def test_ascii_text_is_recognised(self):
             self.assertTrue(is_ascii_text("hello world\n"))
