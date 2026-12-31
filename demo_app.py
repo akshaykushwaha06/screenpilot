@@ -5,7 +5,8 @@ Run it, then give ScreenPilot a task like:
 
     python screenpilot.py run "type the words screenpilot works into the note box and click Save"
 
-It uses tkinter when it is available (Windows, macOS) and falls back to GTK on Linux.
+It uses tkinter when it is available (Windows, macOS), then Qt (PySide6, the same
+library the bar uses), then GTK on Linux.
 What you type is written to demo_output.txt next to this file.
 """
 
@@ -43,6 +44,31 @@ def run_tk() -> None:
     root.mainloop()
 
 
+def run_qt() -> None:
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton, QWidget
+
+    app = QApplication(sys.argv)
+    win = QWidget()
+    win.setWindowTitle("ScreenPilot demo")
+    win.setGeometry(80, 80, 520, 240)
+    QLabel("Note", win).setGeometry(24, 24, 200, 24)
+    entry = QLineEdit(win)
+    entry.setGeometry(24, 60, 300, 32)
+    status = QLabel("Nothing saved yet", win)
+    status.setGeometry(24, 150, 440, 24)
+    button = QPushButton("Save", win)
+    button.setGeometry(24, 100, 120, 36)
+
+    def on_save() -> None:
+        value = entry.text()
+        save(value)
+        status.setText(f"Saved: {value}")
+
+    button.clicked.connect(on_save)
+    win.show()
+    app.exec()
+
+
 def run_gtk() -> None:
     import gi
 
@@ -52,12 +78,16 @@ def run_gtk() -> None:
     win = Gtk.Window(title="ScreenPilot demo")
     win.set_default_size(520, 240)
     win.move(80, 80)
-    grid = Gtk.Grid(column_spacing=12, row_spacing=12, margin=24)
-    win.add(grid)
+    # the same absolute layout as the tkinter and Qt versions, so the scripted demo
+    # clicks the same pixels whichever toolkit this machine happens to have
+    fixed = Gtk.Fixed()
+    win.add(fixed)
 
     label = Gtk.Label(label="Note")
     entry = Gtk.Entry()
+    entry.set_size_request(300, 32)
     button = Gtk.Button(label="Save")
+    button.set_size_request(120, 36)
     status = Gtk.Label(label="Nothing saved yet")
 
     def on_save(_widget) -> None:
@@ -66,20 +96,22 @@ def run_gtk() -> None:
         status.set_text(f"Saved: {value}")
 
     button.connect("clicked", on_save)
-    grid.attach(label, 0, 0, 2, 1)
-    grid.attach(entry, 0, 1, 2, 1)
-    grid.attach(button, 0, 2, 1, 1)
-    grid.attach(status, 0, 3, 2, 1)
+    fixed.put(label, 24, 24)
+    fixed.put(entry, 24, 60)
+    fixed.put(button, 24, 100)
+    fixed.put(status, 24, 150)
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
     Gtk.main()
 
 
 if __name__ == "__main__":
-    try:
-        run_tk()
-    except Exception:
+    last_error: Exception = RuntimeError("no GUI toolkit found")
+    for start in (run_tk, run_qt, run_gtk):
         try:
-            run_gtk()
-        except Exception as exc:  # noqa: BLE001
-            sys.exit(f"no GUI toolkit available (tkinter or GTK): {exc}")
+            start()
+            break
+        except Exception as exc:  # noqa: BLE001 - try the next toolkit
+            last_error = exc
+    else:
+        sys.exit(f"no GUI toolkit available (tkinter, PySide6 or GTK): {last_error}")

@@ -37,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 DEFAULT_MAX_STEPS = 25
 DEFAULT_MAX_IMAGE_WIDTH = 1280
@@ -1654,6 +1654,83 @@ def run_task(
 
 
 # --------------------------------------------------------------------------------------
+# the one-command demo
+# --------------------------------------------------------------------------------------
+
+DEMO_TEXT = "ScreenPilot typed this with real clicks"
+
+
+def demo_plan_for_window(
+    rect: Tuple[int, int, int, int], scale: float = 1.0, text: str = DEMO_TEXT
+) -> List[Dict[str, Any]]:
+    """The scripted plan for the demo form, placed from the window's real rectangle.
+
+    The plan is built from where the window actually is, not from fixed numbers, so the
+    same demo works on a laptop, a 4K monitor or a scaled display. Coordinates in the plan
+    are in the screenshot's space, which is why the screen pixels are divided by the scale.
+    """
+    left, top, _width, _height = rect
+    scale = scale or 1.0
+
+    def model(px: float, py: float) -> Tuple[int, int]:
+        return (int(round(px / scale)), int(round(py / scale)))
+
+    note_x, note_y = model(left + 174, top + 76)  # the middle of the note box
+    save_x, save_y = model(left + 84, top + 118)  # the middle of the Save button
+    return [
+        {"action": "click", "x": note_x, "y": note_y, "label": "Note", "why": "put the cursor in the note box"},
+        {"action": "type", "text": text, "label": "Note", "why": "type the sentence into the note"},
+        {"action": "click", "x": save_x, "y": save_y, "label": "Save", "why": "save the note"},
+        {"action": "done", "summary": "Typed a note and pressed Save in the demo form."},
+    ]
+
+
+def run_demo(args: Any, echo=print) -> int:
+    """Open the demo form, drive it with the scripted plan, and say what happened.
+
+    Nothing here needs a key or a network: the decisions are scripted, but every click and
+    every keystroke is real, which is the point of the demo.
+    """
+    app = Path(__file__).with_name("demo_app.py")
+    if not app.is_file():
+        echo(f"screenpilot: demo_app.py is not next to {Path(__file__).name}; run it from the repo.")
+        return 2
+    process = subprocess.Popen([sys.executable, str(app)])
+    try:
+        found = None
+        for _ in range(60):  # up to about fifteen seconds for the window to appear
+            found = find_window("ScreenPilot demo")
+            if found:
+                break
+            time.sleep(0.25)
+        if not found:
+            echo(
+                "screenpilot: the demo window did not appear. Run `python demo_app.py` on its own "
+                "to see why it cannot open a window here."
+            )
+            return 1
+        screen = _screen_size() or (DEFAULT_MAX_IMAGE_WIDTH, DEFAULT_MAX_IMAGE_WIDTH)
+        scale = screen[0] / float(min(DEFAULT_MAX_IMAGE_WIDTH, screen[0]))
+        plan = demo_plan_for_window(found["rect"], scale)
+        echo(f'demo: driving "{found["title"]}" at {found["rect"][0]},{found["rect"][1]}')
+        echo(f"demo: {DEMO_TEXT!r} will be typed and Save pressed" + (" (dry run)" if args.dry_run else ""))
+        result = run_task(
+            "type a note and press Save",
+            DemoProvider(plan=plan),
+            Executor(dry_run=args.dry_run),
+            max_steps=6,
+            echo=echo,
+        )
+        echo(f"demo finished: {result.stopped_reason}")
+        if result.finished and not args.dry_run:
+            echo("demo: the note was saved to demo_output.txt next to demo_app.py")
+        return 0 if result.finished else 1
+    finally:
+        if getattr(args, "close_when_done", False):
+            process.terminate()
+
+
+# --------------------------------------------------------------------------------------
 # doctor
 # --------------------------------------------------------------------------------------
 
@@ -1732,6 +1809,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="approve risky actions without asking (send, delete, pay, submit). Use only on a screen you trust",
     )
 
+    demo = sub.add_parser("demo", help="open a small form and fill it in, with no API key and no network")
+    demo.add_argument("--dry-run", action="store_true", help="describe the steps without touching the mouse or keyboard")
+    demo.add_argument("--close-when-done", action="store_true", help="close the demo window when the run ends")
+
     sub.add_parser("doctor", help="check dependencies, screen capture and provider settings")
     sub.add_parser("selftest", help="run the built-in test suite (no GUI, no key needed)")
     return parser
@@ -1766,6 +1847,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "doctor":
         return doctor()
+
+    if args.command == "demo":
+        return run_demo(args)
 
     if args.command != "run":
         parser.print_help()
@@ -1903,6 +1987,79 @@ try:  # tests are part of the file on purpose: one file, and it can prove itself
             self.assertEqual(executor.perform({"action": "click", "x": 5, "y": 6}), "click(5, 6)")
             self.assertEqual(executor.perform({"action": "type", "text": "hi"}), "type('hi')")
             self.assertIsNone(executor._gui)
+
+        def test_demo_plan_follows_the_window(self):
+            plan = demo_plan_for_window((80, 80, 520, 240), 1.0)
+            self.assertEqual([action["action"] for action in plan], ["click", "type", "click", "done"])
+            self.assertEqual((plan[0]["x"], plan[0]["y"]), (254, 156))  # middle of the note box
+            self.assertEqual((plan[2]["x"], plan[2]["y"]), (164, 198))  # middle of Save
+            self.assertEqual(plan[1]["text"], DEMO_TEXT)
+            self.assertEqual(plan[0]["label"], "Note")
+            self.assertEqual(plan[2]["label"], "Save")
+
+        def test_demo_plan_scales_with_a_scaled_display(self):
+            plan = demo_plan_for_window((80, 80, 520, 240), 2.0)
+            self.assertEqual((plan[0]["x"], plan[0]["y"]), (127, 78))
+            self.assertEqual((plan[2]["x"], plan[2]["y"]), (82, 99))
+
+        def test_demo_plan_passes_the_gate_and_validation(self):
+            shot = FakeCapture().shot
+            for action in demo_plan_for_window((80, 80, 520, 240), 1.0):
+                self.assertFalse(classify_action(action)[0], action)
+                if action["action"] != "done":
+                    validate_action(action, shot)
+
+        def test_qt_demo_layout_matches_the_plan(self):
+            try:
+                from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton
+            except Exception:  # noqa: BLE001 - the app extra is optional
+                self.skipTest("PySide6 is not installed")
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+            import demo_app
+
+            hits = {}
+
+            def inspect_instead_of_running(_app=None):
+                app = QApplication.instance()
+                window = [w for w in app.topLevelWidgets() if w.windowTitle() == "ScreenPilot demo"][0]
+                left, top, width, height = window.geometry().getRect()
+                for scale in (1.0, 2.0):
+                    plan = demo_plan_for_window((left, top, width, height), scale)
+                    note = (int(plan[0]["x"] * scale - left), int(plan[0]["y"] * scale - top))
+                    save = (int(plan[2]["x"] * scale - left), int(plan[2]["y"] * scale - top))
+                    hits[scale] = (type(window.childAt(*note)).__name__, type(window.childAt(*save)).__name__)
+                return 0
+
+            with mock.patch.object(QApplication, "exec", inspect_instead_of_running):
+                demo_app.run_qt()
+            for scale, (note_widget, save_widget) in hits.items():
+                self.assertEqual(note_widget, "QLineEdit", f"scale {scale}")
+                self.assertEqual(save_widget, "QPushButton", f"scale {scale}")
+
+        def test_demo_command_is_in_the_parser(self):
+            args = build_parser().parse_args(["demo"])
+            self.assertEqual(args.command, "demo")
+            self.assertFalse(args.dry_run)
+            self.assertFalse(args.close_when_done)
+            args = build_parser().parse_args(["demo", "--dry-run", "--close-when-done"])
+            self.assertTrue(args.dry_run)
+            self.assertTrue(args.close_when_done)
+
+        def test_demo_says_so_when_the_window_never_appears(self):
+            class FakeProcess:
+                def terminate(self):
+                    self.terminated = True
+
+            said = []
+            with mock.patch.object(sys.modules[__name__], "find_window", lambda wanted: None), \
+                 mock.patch.object(sys.modules[__name__], "subprocess") as fake_subprocess, \
+                 mock.patch.object(sys.modules[__name__], "time") as fake_time:
+                fake_subprocess.Popen.return_value = FakeProcess()
+                fake_time.sleep = lambda _s: None
+                args = build_parser().parse_args(["demo", "--close-when-done"])
+                code = run_demo(args, echo=said.append)
+            self.assertEqual(code, 1)
+            self.assertTrue(any("demo window did not appear" in line for line in said))
 
         def test_window_title_matches(self):
             self.assertTrue(window_title_matches("Untitled - Notepad", "notepad"))
