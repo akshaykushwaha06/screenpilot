@@ -1,9 +1,24 @@
 name: release
 
+# Two ways in: push a v* tag, or run this workflow by hand with a version and notes.
+# Either way the release is created as a draft, the exe is attached to it, and only then
+# is it published: the download link in the README never points at a release that does not
+# have its exe yet.
+
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Tag to publish, e.g. v0.1.6 (created if it does not exist)"
+        required: true
+      title:
+        description: "Release title (defaults to the tag)"
+        required: false
+      notes:
+        description: "Release notes in markdown (empty means GitHub's generated notes)"
+        required: false
 
 permissions:
   contents: write
@@ -11,6 +26,10 @@ permissions:
 jobs:
   windows-exe:
     runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.version || github.ref_name }}
+      TITLE: ${{ inputs.title }}
+      NOTES: ${{ inputs.notes }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,8 +46,17 @@ jobs:
         with:
           name: ScreenPilot-windows
           path: dist/ScreenPilot.exe
-      - name: Attach the exe to the release
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Create the release as a draft, with the exe attached
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ env.TITLE || env.TAG }}
+          body: ${{ env.NOTES }}
+          draft: true
           files: dist/ScreenPilot.exe
+      - name: Publish the release now that the download is really there
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --draft=false --latest
