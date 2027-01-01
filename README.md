@@ -104,7 +104,7 @@ screenpilot doctor
 ```
 
 ```
-ScreenPilot 0.1.5
+ScreenPilot 0.1.6
   platform      : win32 (win)
   python        : 3.12.4
   modules       : PIL=ok, mss=ok, pyautogui=ok, keyboard=missing
@@ -149,7 +149,7 @@ screenpilot run "open settings and turn off wifi" --dry-run
 ```
 
 ```
-ScreenPilot 0.1.5 | provider=gemini | dry_run=True | max_steps=25
+ScreenPilot 0.1.6 | provider=gemini | dry_run=True | max_steps=25
 [1] would click(187, 150)
 [2] would type('ScreenPilot typed this with real clicks')
 [3] would click(158, 195)
@@ -233,6 +233,16 @@ screenpilot selftest
 ```
 
 66 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap (including that a real, non-dry run still reports "step limit reached" when it runs out of steps), stop file, the WAV header, that a spoken task travels with the first request only, one test per risky class (send, delete, pay, submit, a secret-looking keystroke), that a plain click is not gated, that a dry run never asks, that approve, skip and stop are all honoured and logged, that a 429 or a 5xx or a dropped connection is retried while a 400 is not, that the provider's `Retry-After` is honoured, that two runs in the same second never share one log file, that Hindi text turns into the right `SendInput` events (with a real Enter for a newline and a surrogate pair for an emoji), that the Windows input layout is the Windows one, that Latin text still takes the fast key map, that a platform with no Unicode path refuses instead of dropping the text, that a window title matches the way the flag promises, that a window capture keeps its origin so clicks land inside the window and never outside the screen, that a window that is not there is an error with the title in it, that the scripted demo plan follows the window's real position (and halves on a scaled display), passes the gate and validates, that a demo whose window never opens says so instead of clicking into nothing, and (when PySide6 is installed) that the demo form's own widgets sit exactly where the scripted plan clicks, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
+
+## Releasing
+
+Releases are built by GitHub Actions, never by hand:
+
+1. Bump the version in `screenpilot.py` and `pyproject.toml`.
+2. Actions -> **release** -> **Run workflow**, with the tag (`v0.1.7`), a title, and the notes in markdown.
+3. The run builds `ScreenPilot.exe` on `windows-latest`, creates the release as a **draft** with the exe already attached, and only then publishes it. That order matters: the download link in this README points at the latest release, and nobody should click it while the release exists without its exe.
+
+Pushing a `v*` tag runs the same job with the tag's name as the title.
 
 ## Why another agent
 

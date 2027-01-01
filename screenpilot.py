@@ -37,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-__version__ = "0.1.5"
+__version__ = "0.1.6"
 
 DEFAULT_MAX_STEPS = 25
 DEFAULT_MAX_IMAGE_WIDTH = 1280
