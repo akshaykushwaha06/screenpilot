@@ -104,7 +104,7 @@ screenpilot doctor
 ```
 
 ```
-ScreenPilot 0.1.6
+ScreenPilot 0.1.7
   platform      : win32 (win)
   python        : 3.12.4
   modules       : PIL=ok, mss=ok, pyautogui=ok, keyboard=missing
@@ -149,7 +149,7 @@ screenpilot run "open settings and turn off wifi" --dry-run
 ```
 
 ```
-ScreenPilot 0.1.6 | provider=gemini | dry_run=True | max_steps=25
+ScreenPilot 0.1.7 | provider=gemini | dry_run=True | max_steps=25
 [1] would click(187, 150)
 [2] would type('ScreenPilot typed this with real clicks')
 [3] would click(158, 195)
@@ -165,7 +165,7 @@ The gate guards actions, not your screen. With a remote provider, the screenshot
 - **Risky-action gate.** Before a step that sends, deletes, pays, submits, posts, uploads, signs in, or types anything that looks like a password or card detail, the run pauses. The bar shows the step in one line, why it was flagged, and three choices: Approve, Skip this step, Stop. Nothing happens until you answer. The classification is deliberately conservative: a click with no readable description of its target counts as risky, because a wrong prompt costs a click and a missed one costs your work. "Always approve this app for this session" exists for a long job and is off by default. Every decision goes into the step log. In the terminal the same gate asks `[a]pprove / [s]kip / [x] stop`, and with no terminal to ask in, it stops instead of guessing. `--yes` turns it off, for screens you fully trust.
 - **Dry run** shows the plan and does nothing. It never reaches the gate, because nothing is ever executed.
 - **Step cap.** `--max-steps` (default 25) ends the run. It cannot loop forever.
-- **Readable log.** Every run writes JSONL to `.screenpilot/logs/run-<timestamp>.jsonl`: the task, every action, every rejection, and why it stopped.
+- **Readable log.** Every run writes JSONL to `.screenpilot/logs/run-<timestamp>.jsonl`: the task, every action, every rejection, and why it stopped. `screenpilot replay` reads it back as a timeline, or as one self-contained HTML page (`--html run.html`).
 - **Stop, always.** Move the mouse to the top-left corner (pyautogui failsafe), press `ctrl+alt+q` or double-tap `Esc` (`pip install keyboard` enables both), press `Ctrl+C`, or create a file named `.screenpilot_stop` in the working directory.
 - **Loop guard.** The same action three times in a row ends the run instead of hammering your screen.
 - **A provider hiccup does not lose the run.** A `429`, a `5xx`, or a dropped connection is retried up to three times with backoff, and the provider's own `Retry-After` is honoured, so a rate limit halfway through a task does not throw away the steps already done. A bad request (any other `4xx`) is not retried: it would fail the same way and only make you wait.
@@ -188,6 +188,19 @@ These are the things I could not verify myself, written down so you can weigh th
 - **The model's own judgement is untested against a live key.** Every end-to-end run here used the built-in demo provider or a local stand-in model server. What is verified is the request shape sent to Gemini and to OpenAI-compatible endpoints, not how a real model behaves on your screen.
 - **Linux and macOS are development targets.** The input path there is `pyautogui` when it works and `xdotool` otherwise, tested headless. Windows is the platform this is for.
 - **The gate reads descriptions, not intentions.** A model that mislabels a button can still get a risky click past the check. The gate raises the cost of a mistake; it does not remove it.
+
+## Reading a run back
+
+Every run writes a JSONL log. `screenpilot replay` turns it into the story of what happened, which is the quickest way to answer "what did it actually do on my machine?":
+
+```bash
+screenpilot replay                                        # the newest log in .screenpilot/logs
+screenpilot replay path/to/run-20270102-120100.jsonl --html run.html
+```
+
+The HTML page is one self-contained file: no scripts, no external assets, nothing to install. It shows each step, every approval decision, every rejected reply, and the reason the run ended.
+
+What it does not have yet is the pictures: the log records actions and decisions, not the screenshots the model saw. Storing those is on the roadmap.
 
 ## Providers
 
@@ -232,7 +245,7 @@ Everything is in `screenpilot.py`: capture, actions, providers, safety, loop, CL
 screenpilot selftest
 ```
 
-66 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap (including that a real, non-dry run still reports "step limit reached" when it runs out of steps), stop file, the WAV header, that a spoken task travels with the first request only, one test per risky class (send, delete, pay, submit, a secret-looking keystroke), that a plain click is not gated, that a dry run never asks, that approve, skip and stop are all honoured and logged, that a 429 or a 5xx or a dropped connection is retried while a 400 is not, that the provider's `Retry-After` is honoured, that two runs in the same second never share one log file, that Hindi text turns into the right `SendInput` events (with a real Enter for a newline and a surrogate pair for an emoji), that the Windows input layout is the Windows one, that Latin text still takes the fast key map, that a platform with no Unicode path refuses instead of dropping the text, that a window title matches the way the flag promises, that a window capture keeps its origin so clicks land inside the window and never outside the screen, that a window that is not there is an error with the title in it, that the scripted demo plan follows the window's real position (and halves on a scaled display), passes the gate and validates, that a demo whose window never opens says so instead of clicking into nothing, and (when PySide6 is installed) that the demo form's own widgets sit exactly where the scripted plan clicks, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
+71 tests, no GUI and no key needed: action parsing, coordinate scaling, bounds checks, hotkey rules, dry-run doing nothing, loop guard, step cap (including that a real, non-dry run still reports "step limit reached" when it runs out of steps), stop file, the WAV header, that a spoken task travels with the first request only, one test per risky class (send, delete, pay, submit, a secret-looking keystroke), that a plain click is not gated, that a dry run never asks, that approve, skip and stop are all honoured and logged, that a 429 or a 5xx or a dropped connection is retried while a 400 is not, that the provider's `Retry-After` is honoured, that two runs in the same second never share one log file, that Hindi text turns into the right `SendInput` events (with a real Enter for a newline and a surrogate pair for an emoji), that the Windows input layout is the Windows one, that Latin text still takes the fast key map, that a platform with no Unicode path refuses instead of dropping the text, that a window title matches the way the flag promises, that a window capture keeps its origin so clicks land inside the window and never outside the screen, that a window that is not there is an error with the title in it, that the scripted demo plan follows the window's real position (and halves on a scaled display), passes the gate and validates, that a demo whose window never opens says so instead of clicking into nothing, that a finished run's log reads back as a timeline and as an HTML page, that the page escapes whatever the model said instead of letting it into the markup, that a half-written last line does not break the read, that the newest log is picked by write time rather than by name, and (when PySide6 is installed) that the demo form's own widgets sit exactly where the scripted plan clicks, and the exact request shape sent to Gemini and to OpenAI-compatible endpoints. All passing.
 
 ## Releasing
 

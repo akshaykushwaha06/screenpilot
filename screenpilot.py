@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import html
 import io
 import json
 import os
@@ -37,7 +38,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-__version__ = "0.1.6"
+__version__ = "0.1.7"
 
 DEFAULT_MAX_STEPS = 25
 DEFAULT_MAX_IMAGE_WIDTH = 1280
@@ -1654,6 +1655,186 @@ def run_task(
 
 
 # --------------------------------------------------------------------------------------
+# reading a finished run back
+# --------------------------------------------------------------------------------------
+
+
+def load_run_log(path: Any) -> List[Dict[str, Any]]:
+    """Read a run's JSONL log into records, skipping any line that is not a JSON object."""
+    records: List[Dict[str, Any]] = []
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return records
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # a half-written last line is normal if the run was killed
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def latest_run_log(log_dir: Any) -> Optional[Path]:
+    """The newest run log in a directory, or None when there is none yet."""
+    directory = Path(log_dir)
+    if not directory.is_dir():
+        return None
+    logs = list(directory.glob("run-*.jsonl"))
+    if not logs:
+        return None
+    # by write time, not by name: "run-<stamp>-2.jsonl" sorts before "run-<stamp>.jsonl"
+    return max(logs, key=lambda path: (path.stat().st_mtime, path.name))
+
+
+def format_timeline(records: List[Dict[str, Any]]) -> str:
+    """A run's log as the story of what happened, one line per event."""
+    start = next((record for record in records if record.get("event") == "start"), {})
+    lines: List[str] = []
+    if start:
+        lines.append(f'task     : {start.get("task", "")}')
+        lines.append(
+            f'provider : {start.get("provider", "?")} | dry run: {start.get("dry_run", False)}'
+            f' | version {start.get("version", "?")} | {start.get("time", "?")}'
+        )
+    for record in records:
+        event = record.get("event")
+        step = record.get("step", "?")
+        if event == "step":
+            prefix = "would " if record.get("dry_run") else ""
+            lines.append(f'[{step}] {prefix}{record.get("described", record.get("action", ""))}')
+        elif event == "approval":
+            lines.append(
+                f'[{step}] gate: {record.get("decision", "?")} '
+                f'({record.get("reason", "")}) for {record.get("action", "")}'
+            )
+        elif event == "rejected":
+            lines.append(f'[{step}] rejected: {record.get("error", "")}')
+        elif event == "action_failed":
+            lines.append(f'[{step}] failed: {record.get("action", "")} ({record.get("error", "")})')
+        elif event == "loop_guard":
+            lines.append(f'[{step}] loop guard: {record.get("action", "")}')
+        elif event == "provider_error":
+            lines.append(f'[{step}] provider error: {record.get("error", "")}')
+        elif event == "done":
+            lines.append(f'[{step}] done: {record.get("summary", "")}')
+    end = next((record for record in reversed(records) if record.get("event") == "end"), {})
+    if end:
+        lines.append(f'end      : {end.get("reason", "")} after {end.get("steps", 0)} step(s)')
+    return "\n".join(lines)
+
+
+def render_replay_html(records: List[Dict[str, Any]], title: str = "ScreenPilot run") -> str:
+    """A single self-contained HTML page for a run, so it can be read like a video timeline."""
+    def escape(value: Any) -> str:
+        return html.escape(str(value), quote=True)
+
+    start = next((record for record in records if record.get("event") == "start"), {})
+    end = next((record for record in reversed(records) if record.get("event") == "end"), {})
+    rows: List[str] = []
+    for record in records:
+        event = str(record.get("event", ""))
+        if event in {"start", "end"}:
+            continue
+        step = escape(record.get("step", "?"))
+        if event == "step":
+            what = ("would " if record.get("dry_run") else "") + str(record.get("described", record.get("action", "")))
+            detail = ""
+        elif event == "approval":
+            what = f'{record.get("decision", "?")} the gate: {record.get("action", "")}'
+            detail = str(record.get("reason", ""))
+        elif event == "done":
+            what = f'done: {record.get("summary", "")}'
+            detail = ""
+        elif event == "rejected":
+            what = "the model's reply was rejected"
+            detail = str(record.get("error", ""))
+        elif event == "action_failed":
+            what = f'{record.get("action", "")} failed'
+            detail = str(record.get("error", ""))
+        elif event == "loop_guard":
+            what = f'loop guard stopped: {record.get("action", "")}'
+            detail = "the same action kept repeating"
+        elif event == "provider_error":
+            what = "provider error"
+            detail = str(record.get("error", ""))
+        else:
+            what = event or "event"
+            detail = ""
+        rows.append(
+            f'<tr class="ev-{escape(event)}"><td class="step">{step}</td>'
+            f'<td><div class="what">{escape(what)}</div>'
+            + (f'<div class="detail">{escape(detail)}</div>' if detail else "")
+            + f'<div class="event">{escape(event)}</div></td></tr>'
+        )
+    summary = ""
+    if start:
+        summary = (
+            f'task: {escape(start.get("task", ""))} &middot; provider {escape(start.get("provider", "?"))}'
+            f' &middot; dry run {escape(start.get("dry_run", False))} &middot; started {escape(start.get("time", "?"))}'
+        )
+    ending = ""
+    if end:
+        ending = f'ended: {escape(end.get("reason", ""))} after {escape(end.get("steps", 0))} step(s)'
+    return f"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>{escape(title)}</title>
+<style>
+  :root {{ color-scheme: light dark; }}
+  body {{ font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 32px; background: #0f1115; color: #e7ecf3; }}
+  h1 {{ font-size: 20px; margin: 0 0 4px; }}
+  .meta {{ color: #9fb0cf; font-size: 13px; margin-bottom: 4px; }}
+  .ended {{ color: #9fb0cf; font-size: 13px; margin-bottom: 20px; }}
+  table {{ border-collapse: collapse; width: 100%; max-width: 900px; }}
+  td {{ border-top: 1px solid #232936; padding: 10px 12px; vertical-align: top; }}
+  .step {{ color: #7f8ea8; font-variant-numeric: tabular-nums; width: 48px; text-align: right; }}
+  .what {{ font-weight: 550; }}
+  .detail {{ color: #b9c6dc; font-size: 13px; margin-top: 2px; }}
+  .event {{ color: #6c7a93; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin-top: 4px; }}
+  tr.ev-approval .what {{ color: #ffd479; }}
+  tr.ev-rejected .what, tr.ev-action_failed .what, tr.ev-provider_error .what {{ color: #ff8f8f; }}
+  tr.ev-loop_guard .what {{ color: #ffb86b; }}
+</style>
+<h1>{escape(title)}</h1>
+<div class="meta">{summary}</div>
+<div class="ended">{ending}</div>
+<table>
+{chr(10).join(rows)}
+</table>
+</html>
+"""
+
+
+def replay_run(args: Any, echo=print) -> int:
+    """Print a finished run as a timeline, and optionally write it as an HTML page."""
+    log_dir = Path(args.log_dir) if getattr(args, "log_dir", None) else Path(
+        os.environ.get("SCREENPILOT_LOG_DIR", ".screenpilot/logs")
+    )
+    path = Path(args.log) if getattr(args, "log", "") else latest_run_log(log_dir)
+    if not path or not Path(path).is_file():
+        echo(
+            f"screenpilot: no run log at {path or log_dir}. Run a task first, or pass the path to a log file."
+        )
+        return 2
+    records = load_run_log(path)
+    if not records:
+        echo(f"screenpilot: {path} has no readable records.")
+        return 1
+    echo(format_timeline(records))
+    if getattr(args, "html", ""):
+        out = Path(args.html)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(render_replay_html(records, title=f"ScreenPilot run: {path.name}"), encoding="utf-8")
+        echo(f"html: {out}")
+    return 0
+
+
+# --------------------------------------------------------------------------------------
 # the one-command demo
 # --------------------------------------------------------------------------------------
 
@@ -1809,6 +1990,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="approve risky actions without asking (send, delete, pay, submit). Use only on a screen you trust",
     )
 
+    replay = sub.add_parser("replay", help="read a finished run's log back as a timeline")
+    replay.add_argument("log", nargs="?", default="", help="the JSONL log (default: the newest one in the log directory)")
+    replay.add_argument("--log-dir", default=None, help="where to look for the newest log")
+    replay.add_argument("--html", default="", help="also write a self-contained HTML page to this path")
+
     demo = sub.add_parser("demo", help="open a small form and fill it in, with no API key and no network")
     demo.add_argument("--dry-run", action="store_true", help="describe the steps without touching the mouse or keyboard")
     demo.add_argument("--close-when-done", action="store_true", help="close the demo window when the run ends")
@@ -1850,6 +2036,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "demo":
         return run_demo(args)
+
+    if args.command == "replay":
+        return replay_run(args)
 
     if args.command != "run":
         parser.print_help()
@@ -1987,6 +2176,82 @@ try:  # tests are part of the file on purpose: one file, and it can prove itself
             self.assertEqual(executor.perform({"action": "click", "x": 5, "y": 6}), "click(5, 6)")
             self.assertEqual(executor.perform({"action": "type", "text": "hi"}), "type('hi')")
             self.assertIsNone(executor._gui)
+
+        def test_replay_reads_a_real_run_log(self):
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as tmp:
+                logger = StepLogger(Path(tmp), "type a note", True, "demo")
+                plan = [
+                    {"action": "click", "x": 10, "y": 20, "label": "Note"},
+                    {"action": "done", "summary": "typed the note"},
+                ]
+                run_task(
+                    "type a note",
+                    DemoProvider(plan=plan),
+                    Executor(dry_run=True),
+                    max_steps=3,
+                    logger=logger,
+                    capture=FakeCapture(),
+                    echo=lambda *_: None,
+                )
+                logger.close()
+                records = load_run_log(logger.path)
+                timeline = format_timeline(records)
+                page = render_replay_html(records, title="run")
+            self.assertIn("type a note", timeline)
+            self.assertIn("would click(15, 30)", timeline)
+            self.assertIn("done: typed the note", timeline)
+            self.assertIn("end      : done", timeline)
+            self.assertIn("would click(15, 30)", page)
+            self.assertTrue(page.startswith("<!doctype html>"))
+            self.assertIn("</html>", page)
+
+        def test_replay_html_escapes_what_the_model_said(self):
+            records = [
+                {"event": "start", "task": "<script>alert(1)</script>", "provider": "demo", "dry_run": True},
+                {"event": "step", "step": 1, "described": "type('<b>hi</b>')", "dry_run": True},
+                {"event": "end", "reason": "done", "steps": 1},
+            ]
+            page = render_replay_html(records)
+            self.assertNotIn("<script>alert(1)</script>", page)
+            self.assertIn("&lt;script&gt;", page)
+            self.assertIn("&lt;b&gt;hi&lt;/b&gt;", page)
+
+        def test_replay_finds_the_newest_log(self):
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as tmp:
+                first = StepLogger(Path(tmp), "one", True, "demo")
+                first.close()
+                second = StepLogger(Path(tmp), "two", True, "demo")
+                second.close()
+                newest = latest_run_log(tmp)
+            self.assertEqual(newest, second.path)
+
+        def test_replay_tolerates_a_half_written_line(self):
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "run-x.jsonl"
+                log.write_text(
+                    '{"event": "start", "task": "hello"}\n{"event": "end", "reason": "done", "steps": 0}\n{"event": "st',
+                    encoding="utf-8",
+                )
+                records = load_run_log(log)
+                timeline = format_timeline(records)
+            self.assertEqual(len(records), 2)
+            self.assertIn("hello", timeline)
+
+        def test_replay_cli_and_a_missing_log(self):
+            args = build_parser().parse_args(["replay", "some/log.jsonl", "--html", "out.html"])
+            self.assertEqual(args.command, "replay")
+            self.assertEqual(args.log, "some/log.jsonl")
+            self.assertEqual(args.html, "out.html")
+            said = []
+            code = replay_run(build_parser().parse_args(["replay", "/definitely/not/here.jsonl"]), echo=said.append)
+            self.assertEqual(code, 2)
+            self.assertTrue(any("no run log" in line for line in said))
 
         def test_demo_plan_follows_the_window(self):
             plan = demo_plan_for_window((80, 80, 520, 240), 1.0)
