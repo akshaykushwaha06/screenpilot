@@ -19,6 +19,9 @@ on:
       notes:
         description: "Release notes in markdown (empty means GitHub's generated notes)"
         required: false
+      notes_file:
+        description: "Path in the repo to the release notes in markdown (wins over notes, and keeps its line breaks)"
+        required: false
 
 permissions:
   contents: write
@@ -30,6 +33,7 @@ jobs:
       TAG: ${{ inputs.version || github.ref_name }}
       TITLE: ${{ inputs.title }}
       NOTES: ${{ inputs.notes }}
+      NOTES_FILE: ${{ inputs.notes_file }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,13 +50,20 @@ jobs:
         with:
           name: ScreenPilot-windows
           path: dist/ScreenPilot.exe
+      # The notes go through a file: a workflow_dispatch text input is one line, and
+      # flattened markdown makes an ugly release page.
+      - name: Put the release notes in a file
+        shell: bash
+        run: |
+          if [ -n "$NOTES_FILE" ]; then cp "$NOTES_FILE" release-notes.md; else printf '%s\n' "$NOTES" > release-notes.md; fi
+          head -5 release-notes.md
       - name: Create the release as a draft, with the exe attached
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           target_commitish: ${{ github.sha }}
           name: ${{ env.TITLE || env.TAG }}
-          body: ${{ env.NOTES }}
+          body_path: release-notes.md
           draft: true
           files: dist/ScreenPilot.exe
       - name: Publish the release now that the download is really there
